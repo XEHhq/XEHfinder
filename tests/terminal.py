@@ -31,6 +31,16 @@ with tempfile.TemporaryDirectory() as scratch:
     assert "Icon=xehfinder" in desktop.read_text().splitlines()
     icon = home / ".local/share/icons/hicolor/256x256/apps/xehfinder.png"
     assert icon.read_bytes()[:24] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + struct.pack(">II", 256, 256)
+    fake_bin = root / "bin"
+    fake_bin.mkdir()
+    kitty = fake_bin / "kitty"
+    kitty.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    kitty.chmod(0o755)
+    args = subprocess.check_output([binary, "--desktop"],
+        env=dict(env, PATH=f"{fake_bin}:{env['PATH']}"), text=True).splitlines()
+    assert "--start-as=normal" in args
+    assert "window_padding_width=0" in args
+    assert args[-2:] == [str(binary), str(home)]
     path = root / "work"
     path.mkdir()
     for columns in (100, 52):

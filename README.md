@@ -46,4 +46,4 @@ desktop application, including files Finder cannot preview. Text editing is
 limited to UTF-8 files up to 2 MiB.
 
 Run `xehfinder --install-desktop` to add Finder to the application menu. The
-desktop launcher opens Finder fullscreen in Kitty when available.
+desktop launcher opens a regular Kitty window when available. Finder fills the terminal grid.

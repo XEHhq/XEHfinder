@@ -561,7 +561,19 @@ fn main() -> io::Result<()> {
         let executable = std::env::current_exe()?;
         use std::os::unix::process::CommandExt;
         let error = Command::new("kitty")
-            .args(["--class", "xehfinder", "--start-as=fullscreen"])
+            .args([
+                "--class",
+                "xehfinder",
+                "--start-as=normal",
+                "-o",
+                "remember_window_size=no",
+                "-o",
+                "initial_window_width=112c",
+                "-o",
+                "initial_window_height=36c",
+                "-o",
+                "window_padding_width=0",
+            ])
             .arg(&executable)
             .arg(&directory)
             .exec();
