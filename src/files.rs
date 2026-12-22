@@ -85,6 +85,7 @@ pub fn transfer(source: &Path, target: &Path, cut: bool) -> io::Result<()> {
         if cut { "mv" } else { "cp" },
         &[
             OsStr::new(flag),
+            OsStr::new("-T"),
             OsStr::new("--"),
             source.as_os_str(),
             target.as_os_str(),

@@ -61,6 +61,12 @@ jobs:
             digest=$(oras resolve "$reference")
           fi
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          verified="$RUNNER_TEMP/verified-finder"
+          mkdir -p "$verified"
+          oras pull "$package@$digest" -o "$verified"
+          cmp xehfinder-x86_64-unknown-linux-gnu "$verified/xehfinder-x86_64-unknown-linux-gnu"
+          chmod +x "$verified/xehfinder-x86_64-unknown-linux-gnu"
+          python3 ../tests/terminal.py "$verified/xehfinder-x86_64-unknown-linux-gnu"
           if [ "$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_REF" | cut -f1)" = "$GITHUB_SHA" ]; then
             oras tag "$package@$digest" "channel-$GITHUB_REF_NAME"
           fi

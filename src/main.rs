@@ -198,7 +198,7 @@ impl Finder {
                     self.history.truncate(self.history.len().saturating_sub(2));
                 }
             }
-            Key::Tab if self.config.panes.contains(&Pane::Places) => {
+            Key::Tab if state.dims.width >= 64 && self.config.panes.contains(&Pane::Places) => {
                 self.focus = if self.focus == Pane::Places {
                     Pane::Files
                 } else {
@@ -429,6 +429,9 @@ impl Component for Finder {
     }
     fn handle_event(&mut self, event: &Event, state: &mut AppState) -> EventOutcome {
         state.clear_message();
+        if state.dims.width < 64 {
+            self.focus = Pane::Files;
+        }
         let result = if let Some((kind, input)) = self.prompt.as_mut() {
             match event {
                 Event::Key(key) if key.code == Key::Esc => {
