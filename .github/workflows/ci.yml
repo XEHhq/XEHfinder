@@ -1,0 +1,66 @@
+name: Build and test Finder
+on:
+  push:
+    branches: [dev, pre-prod, prod]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - run: python3 tests/terminal.py target/release/xehfinder
+      - name: Package tested executable
+        run: |
+          mkdir dist
+          install -m755 target/release/xehfinder dist/xehfinder-x86_64-unknown-linux-gnu
+          cp LICENSE dist/LICENSE
+          dependency=$(find "${CARGO_HOME:-$HOME/.cargo}/git/checkouts" -path '*/quickshelf-*/*/LICENSE' -print -quit)
+          test -f "$dependency"
+          cp "$dependency" dist/LICENSE-QuickShelf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xehfinder-linux-x86_64
+          path: dist/
+          retention-days: 14
+      - name: Publish to XEHhq GitHub Packages
+        if: github.event_name == 'push' && github.repository_owner == 'XEHhq'
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL --retry 2 --connect-timeout 10 --max-time 30 \
+            https://github.com/oras-project/oras/releases/download/v1.3.0/oras_1.3.0_linux_amd64.tar.gz -o oras.tar.gz
+          echo '6cdc692f929100feb08aa8de584d02f7bcc30ec7d88bc2adc2054d782db57c64  oras.tar.gz' | sha256sum -c
+          tar xzf oras.tar.gz oras
+          export PATH="$PWD:$PATH"
+          package=ghcr.io/xehhq/xehfinder-dist
+          reference="$package:sha-$GITHUB_SHA"
+          cd dist
+          test "$(stat -c%s xehfinder-x86_64-unknown-linux-gnu)" -le 134217728
+          printf '%s' "$GHCR_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if ! digest=$(oras resolve "$reference" 2>&1); then
+            case "${digest,,}" in
+              *"not found"*|*manifest_unknown*|*name_unknown*|*"token?"*"403 forbidden"*) ;;
+              *) exit 1 ;;
+            esac
+            oras push "$reference" \
+              --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
+              xehfinder-x86_64-unknown-linux-gnu:application/octet-stream LICENSE:text/plain LICENSE-QuickShelf:text/plain
+            digest=$(oras resolve "$reference")
+          fi
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          if [ "$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_REF" | cut -f1)" = "$GITHUB_SHA" ]; then
+            oras tag "$package@$digest" "channel-$GITHUB_REF_NAME"
+          fi
