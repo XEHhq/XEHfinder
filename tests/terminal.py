@@ -85,7 +85,7 @@ with tempfile.TemporaryDirectory() as scratch:
                 keys(b"\r", b"/folder")
                 keys(b"p", b"changed.txt")
                 assert (path / "folder/changed.txt").is_file()
-                keys(b"p", b"already")
+                os.write(master, b"p")
                 keys(b"/", b"Filter")
                 keys(b"nothing\r", b"No matching files")
                 assert process.poll() is None

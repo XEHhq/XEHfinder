@@ -13,6 +13,7 @@ The three panes show bookmarks, folders and files, and metadata for the selected
 | --- | --- |
 | Arrows, Page Up and Page Down | Select |
 | Enter | Browse a folder or open a file in Finder |
+| c | Convert or compress the selected image or PDF page |
 | F11 | Expand the file pane or restore the sidebars |
 | Esc, q | Back or cancel, quit from the browser |
 | Backspace, Left | Go up a folder, go back |
@@ -47,3 +48,30 @@ limited to UTF-8 files up to 2 MiB.
 
 Run `xehfinder --install-desktop` to add Finder to the application menu. The
 desktop launcher opens a regular Kitty window when available. Finder fills the terminal grid.
+
+## Convert and compress
+
+Select an image or PDF and press **c**. Fill in the conversion form with
+**Tab** or the arrows, then press **Ctrl+S**. Leaving the output name empty
+creates a sibling such as `photo.converted.webp`. Finder keeps the source and
+refuses an existing output name.
+
+- **Format** accepts PNG, JPEG, WebP, AVIF, HEIC, GIF, BMP, TIFF, ICO, PPM,
+  and PDF where the installed ImageMagick build supports the chosen codec.
+- **Size** accepts pixel dimensions such as `1280x720` or a ratio such as
+  `16:9`. **Pad** adds white space, **crop** fills the canvas, **stretch**
+  adjusts both axes, and **fit** preserves the source proportions within the
+  chosen bounds.
+- **Quality** accepts 1 to 100. Lower settings generally produce smaller
+  lossy images. PNG stays lossless and uses the setting for compression effort.
+- **Page** selects one PDF page to render, starting at 1. Image input uses
+  the first frame and produces one image or a one-page PDF. Conversion removes
+  image metadata.
+
+Install ImageMagick for conversion and Poppler's `pdftoppm` for PDF input.
+On Arch Linux, those commands are provided by `imagemagick` and `poppler`.
+
+```sh
+xehfinder --convert photo.png photo.pdf 1280x720 crop 80
+xehfinder --convert document.pdf page.jpg 1600x900 pad 70 2
+```

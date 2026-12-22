@@ -1,4 +1,5 @@
 mod config;
+mod conversion;
 mod document;
 mod files;
 
@@ -57,6 +58,7 @@ struct Finder {
     clipboard: Option<(PathBuf, bool)>,
     history: Vec<PathBuf>,
     document: Option<document::Document>,
+    converter: Option<conversion::Dialog>,
     wide: bool,
 }
 impl Finder {
@@ -78,6 +80,7 @@ impl Finder {
             clipboard: None,
             history: Vec::new(),
             document: None,
+            converter: None,
             wide: false,
         })
     }
@@ -217,6 +220,9 @@ impl Finder {
                     Pane::Places
                 };
             }
+            Key::Char('c') => {
+                self.converter = Some(conversion::Dialog::new(&self.selected()?.path)?);
+            }
             Key::Char('/') => self.prompt(Prompt::Search),
             Key::Char('g') => self.prompt(Prompt::Go),
             Key::Char('n') => self.prompt(Prompt::Folder),
@@ -334,6 +340,10 @@ impl Component for Finder {
         let p = &self.palette;
         let style = Style::default().fg(p.text).bg(p.surface);
         frame.render_widget(Block::default().style(style), area);
+        if let Some(converter) = &self.converter {
+            converter.render(frame, area, state, style);
+            return;
+        }
         if let Some(document) = &self.document {
             document.render(frame, area, state, style);
             return;
@@ -439,11 +449,25 @@ impl Component for Finder {
             input.render(frame, rows[2], state);
         } else {
             frame.render_widget(Paragraph::new(if state.message.is_empty() {
-                "Enter Open · F11 Focus files · Tab Places · / Filter · g Go · n/N New · r Rename · y/x/p Copy/Cut/Paste · Del Trash · q Quit"
+                "Enter Open · c Convert · F11 Focus files · Tab Places · / Filter · g Go · n/N New · r Rename · y/x/p Copy/Cut/Paste · Del Trash · q Quit"
             } else { &state.message }).wrap(Wrap { trim: true }).style(style), rows[2]);
         }
     }
+    fn after_render(&mut self, _: Rect, state: &mut AppState) {
+        if let Some(converter) = &mut self.converter {
+            converter.update(state);
+        }
+    }
     fn handle_event(&mut self, event: &Event, state: &mut AppState) -> EventOutcome {
+        if let Some(converter) = &mut self.converter {
+            if converter.event(event, state) {
+                self.converter = None;
+                if let Err(error) = self.refresh() {
+                    state.set_message(error.to_string());
+                }
+            }
+            return EventOutcome::Consumed;
+        }
         if let Some(document) = &mut self.document {
             state.clear_message();
             if document.event(event, state) {
@@ -519,8 +543,39 @@ impl Component for Finder {
 }
 fn main() -> io::Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if let [flag, source, target, options @ ..] = args.as_slice() {
+        if flag == "--convert" {
+            use std::path::Path;
+            if options.len() > 4 {
+                return Err(io::Error::other(
+                    "Usage: xehfinder --convert INPUT OUTPUT [SIZE [MODE [QUALITY [PAGE]]]]",
+                ));
+            }
+            let target = Path::new(target);
+            let format = conversion::extension(target)
+                .ok_or_else(|| io::Error::other("Unsupported output extension"))?;
+            let option = |index: usize, default: &str| {
+                options.get(index).map_or_else(
+                    || default.to_owned(),
+                    |value| value.to_string_lossy().into_owned(),
+                )
+            };
+            return conversion::convert(
+                Path::new(source),
+                target,
+                &conversion::Options {
+                    format: &format,
+                    geometry: &option(0, ""),
+                    mode: &option(1, "pad"),
+                    quality: &option(2, "82"),
+                    page: &option(3, "1"),
+                },
+            );
+        }
+    }
     if matches!(args.as_slice(), [flag] if flag == "--help") {
         println!("Usage: xehfinder [DIRECTORY | --desktop | --print-config | --version]");
+        println!("       xehfinder --convert INPUT OUTPUT [SIZE [MODE [QUALITY [PAGE]]]]");
         return Ok(());
     }
     if matches!(args.as_slice(), [flag] if flag == "--version") {

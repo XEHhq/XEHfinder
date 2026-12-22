@@ -17,11 +17,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - name: Install conversion tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y imagemagick poppler-utils
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
       - run: python3 tests/terminal.py target/release/xehfinder
+      - run: python3 tests/conversion.py target/release/xehfinder
       - name: Package tested executable
         run: |
           mkdir dist
@@ -69,6 +74,7 @@ jobs:
           cmp xehfinder-x86_64-unknown-linux-gnu "$verified/xehfinder-x86_64-unknown-linux-gnu"
           chmod +x "$verified/xehfinder-x86_64-unknown-linux-gnu"
           python3 ../tests/terminal.py "$verified/xehfinder-x86_64-unknown-linux-gnu"
+          python3 ../tests/conversion.py "$verified/xehfinder-x86_64-unknown-linux-gnu"
           if [ "$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_REF" | cut -f1)" = "$GITHUB_SHA" ]; then
             oras tag "$package@$digest" "channel-$GITHUB_REF_NAME"
           fi
