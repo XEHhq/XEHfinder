@@ -27,6 +27,7 @@ jobs:
           mkdir dist
           install -m755 target/release/xehfinder dist/xehfinder-x86_64-unknown-linux-gnu
           cp LICENSE dist/LICENSE
+          cp packaging/xehfinder.desktop dist/xehfinder.desktop
           dependency=$(find "${CARGO_HOME:-$HOME/.cargo}/git/checkouts" -path '*/quickshelf-*/*/LICENSE' -print -quit)
           test -f "$dependency"
           cp "$dependency" dist/LICENSE-QuickShelf
@@ -58,7 +59,7 @@ jobs:
             oras push "$reference" \
               --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
               --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
-              xehfinder-x86_64-unknown-linux-gnu:application/octet-stream LICENSE:text/plain LICENSE-QuickShelf:text/plain
+              xehfinder-x86_64-unknown-linux-gnu:application/octet-stream LICENSE:text/plain LICENSE-QuickShelf:text/plain xehfinder.desktop:text/plain
             digest=$(oras resolve "$reference")
           fi
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -82,7 +83,7 @@ jobs:
           tag="xehfinder-$GITHUB_SHA"
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "XEHfinder pre-prod ($GITHUB_SHA)" "dist/$asset" "dist/$asset.sha256"
+              --title "XEHfinder pre-prod ($GITHUB_SHA)" "dist/$asset" "dist/$asset.sha256" dist/xehfinder.desktop
           fi
 
   promote-pre-prod:

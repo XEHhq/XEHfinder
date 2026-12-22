@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=XEHfinder
+Comment=Browse and edit files in QuickShelf
+Exec=xehfinder --desktop
+Terminal=false
+Categories=System;FileManager;
+StartupWMClass=xehfinder

@@ -1,4 +1,5 @@
 mod config;
+mod document;
 mod files;
 
 use config::{Config, Palette, Pane};
@@ -19,7 +20,7 @@ use std::{
     ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,8 @@ struct Finder {
     prompt: Option<(Prompt, Input)>,
     clipboard: Option<(PathBuf, bool)>,
     history: Vec<PathBuf>,
+    document: Option<document::Document>,
+    wide: bool,
 }
 impl Finder {
     fn new(path: PathBuf) -> io::Result<Self> {
@@ -74,6 +77,8 @@ impl Finder {
             prompt: None,
             clipboard: None,
             history: Vec::new(),
+            document: None,
+            wide: false,
         })
     }
     fn navigate(&mut self, path: &Path) -> io::Result<()> {
@@ -122,12 +127,7 @@ impl Finder {
         if entry.folder {
             return self.navigate(&path);
         }
-        Command::new("xdg-open")
-            .arg(path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+        self.document = Some(document::Document::open(&path)?);
         Ok(())
     }
     fn prompt(&mut self, kind: Prompt) {
@@ -181,7 +181,15 @@ impl Finder {
     }
     fn key(&mut self, key: &Key, state: &mut AppState) -> io::Result<()> {
         match key {
-            Key::Char('q') | Key::Esc => state.running = false,
+            Key::Char('q') => state.running = false,
+            Key::Esc => {
+                self.filter.clear();
+                self.selected = 0;
+            }
+            Key::F(11) => {
+                self.wide = !self.wide;
+                self.focus = Pane::Files;
+            }
             Key::Up => self.step(-1),
             Key::Down => self.step(1),
             Key::PageUp => self.step(-10),
@@ -198,7 +206,11 @@ impl Finder {
                     self.history.truncate(self.history.len().saturating_sub(2));
                 }
             }
-            Key::Tab if state.dims.width >= 64 && self.config.panes.contains(&Pane::Places) => {
+            Key::Tab
+                if !self.wide
+                    && state.dims.width >= 64
+                    && self.config.panes.contains(&Pane::Places) =>
+            {
                 self.focus = if self.focus == Pane::Places {
                     Pane::Files
                 } else {
@@ -259,7 +271,7 @@ impl Finder {
         ])
         .margin(1)
         .split(area);
-        let panes: Vec<_> = if area.width < 64 {
+        let panes: Vec<_> = if self.wide || area.width < 64 {
             vec![Pane::Files]
         } else {
             self.config.panes.clone()
@@ -322,6 +334,10 @@ impl Component for Finder {
         let p = &self.palette;
         let style = Style::default().fg(p.text).bg(p.surface);
         frame.render_widget(Block::default().style(style), area);
+        if let Some(document) = &self.document {
+            document.render(frame, area, state, style);
+            return;
+        }
         let (rows, panes) = self.geometry(area);
         frame.render_widget(
             Paragraph::new(format!(
@@ -423,11 +439,21 @@ impl Component for Finder {
             input.render(frame, rows[2], state);
         } else {
             frame.render_widget(Paragraph::new(if state.message.is_empty() {
-                "Enter Open · Tab Places · / Filter · g Go · n/N New · r Rename · y/x/p Copy/Cut/Paste · Del Trash · q Quit"
+                "Enter Open · F11 Focus files · Tab Places · / Filter · g Go · n/N New · r Rename · y/x/p Copy/Cut/Paste · Del Trash · q Quit"
             } else { &state.message }).wrap(Wrap { trim: true }).style(style), rows[2]);
         }
     }
     fn handle_event(&mut self, event: &Event, state: &mut AppState) -> EventOutcome {
+        if let Some(document) = &mut self.document {
+            state.clear_message();
+            if document.event(event, state) {
+                self.document = None;
+                if let Err(error) = self.refresh() {
+                    state.set_message(error.to_string());
+                }
+            }
+            return EventOutcome::Consumed;
+        }
         state.clear_message();
         if state.dims.width < 64 {
             self.focus = Pane::Files;
@@ -494,7 +520,7 @@ impl Component for Finder {
 fn main() -> io::Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     if matches!(args.as_slice(), [flag] if flag == "--help") {
-        println!("Usage: xehfinder [DIRECTORY | --print-config | --version]");
+        println!("Usage: xehfinder [DIRECTORY | --desktop | --print-config | --version]");
         return Ok(());
     }
     if matches!(args.as_slice(), [flag] if flag == "--version") {
@@ -507,6 +533,35 @@ fn main() -> io::Result<()> {
             toml::to_string_pretty(&Config::default()).map_err(io::Error::other)?
         );
         return Ok(());
+    }
+    if matches!(args.as_slice(), [flag] if flag == "--install-desktop") {
+        let directory = dirs::data_dir()
+            .ok_or_else(|| io::Error::other("Missing user data directory"))?
+            .join("applications");
+        fs::create_dir_all(&directory)?;
+        let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+        use std::io::Write;
+        file.write_all(include_bytes!("../packaging/xehfinder.desktop"))?;
+        file.persist(directory.join("xehfinder.desktop"))?;
+        return Ok(());
+    }
+    if matches!(args.as_slice(), [flag] if flag == "--desktop") {
+        let directory = dirs::home_dir().map_or_else(std::env::current_dir, Ok)?;
+        let executable = std::env::current_exe()?;
+        use std::os::unix::process::CommandExt;
+        let error = Command::new("kitty")
+            .args(["--class", "xehfinder", "--start-as=fullscreen"])
+            .arg(&executable)
+            .arg(&directory)
+            .exec();
+        if error.kind() != io::ErrorKind::NotFound {
+            return Err(error);
+        }
+        return Err(Command::new("x-terminal-emulator")
+            .arg("-e")
+            .arg(executable)
+            .arg(directory)
+            .exec());
     }
     if args.len() > 1 {
         return Err(io::Error::other("Usage: xehfinder [DIRECTORY]"));

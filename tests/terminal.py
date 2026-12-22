@@ -25,6 +25,10 @@ with tempfile.TemporaryDirectory() as scratch:
     (config / "config.toml").write_text(
         'panes = ["details", "files", "places"]\nbookmarks = ["' + str(root) + '"]\n'
     )
+    subprocess.run([binary, "--install-desktop"], env=env, check=True)
+    desktop = home / ".local/share/applications/xehfinder.desktop"
+    assert "Exec=xehfinder --desktop" in desktop.read_text()
+    assert "Icon=" not in desktop.read_text()
     path = root / "work"
     path.mkdir()
     for columns in (100, 52):
@@ -73,6 +77,19 @@ with tempfile.TemporaryDirectory() as scratch:
                 keys(b"/", b"Filter")
                 keys(b"nothing\r", b"No matching files")
                 assert process.poll() is None
+            if columns == 100:
+                keys(b"/", b"Filter")
+                keys(b"changed.txt\r", b"changed.txt")
+                keys(b"\r", b"\x1b[?25h")
+                os.write(master, "unicode é".encode() + b"\x13")
+                deadline = time.monotonic() + 8
+                while (path / "folder/changed.txt").read_text() != "unicode é" and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                assert (path / "folder/changed.txt").read_text() == "unicode é"
+                keys(b"\x1b", b"Files")
+            os.write(master, b"\x1b")
+            time.sleep(0.25)
+            assert process.poll() is None
             os.write(master, b"q")
             assert process.wait(timeout=8) == 0
         finally:

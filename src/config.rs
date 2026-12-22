@@ -26,8 +26,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             panes: vec![Pane::Places, Pane::Files, Pane::Details],
-            places_width: 20,
-            details_width: 28,
+            places_width: 16,
+            details_width: 20,
             show_hidden: false,
             bookmarks: [
                 dirs::home_dir(),
