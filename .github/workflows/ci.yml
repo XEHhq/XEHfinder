@@ -27,7 +27,7 @@ jobs:
           mkdir dist
           install -m755 target/release/xehfinder dist/xehfinder-x86_64-unknown-linux-gnu
           cp LICENSE dist/LICENSE
-          cp packaging/xehfinder.desktop dist/xehfinder.desktop
+          cp packaging/xehfinder.desktop packaging/xehfinder.png dist/
           dependency=$(find "${CARGO_HOME:-$HOME/.cargo}/git/checkouts" -path '*/quickshelf-*/*/LICENSE' -print -quit)
           test -f "$dependency"
           cp "$dependency" dist/LICENSE-QuickShelf
@@ -59,7 +59,7 @@ jobs:
             oras push "$reference" \
               --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
               --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
-              xehfinder-x86_64-unknown-linux-gnu:application/octet-stream LICENSE:text/plain LICENSE-QuickShelf:text/plain xehfinder.desktop:text/plain
+              xehfinder-x86_64-unknown-linux-gnu:application/octet-stream LICENSE:text/plain LICENSE-QuickShelf:text/plain xehfinder.desktop:text/plain xehfinder.png:image/png
             digest=$(oras resolve "$reference")
           fi
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -73,7 +73,7 @@ jobs:
             oras tag "$package@$digest" "channel-$GITHUB_REF_NAME"
           fi
 
-      - name: Publish private pre-prod download
+      - name: Publish pre-prod download
         if: github.ref == 'refs/heads/pre-prod' && github.repository_owner == 'XEHhq' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -83,7 +83,7 @@ jobs:
           tag="xehfinder-$GITHUB_SHA"
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "XEHfinder pre-prod ($GITHUB_SHA)" "dist/$asset" "dist/$asset.sha256" dist/xehfinder.desktop
+              --title "XEHfinder pre-prod ($GITHUB_SHA)" "dist/$asset" "dist/$asset.sha256" dist/xehfinder.desktop dist/xehfinder.png
           fi
 
   promote-pre-prod:

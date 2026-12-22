@@ -535,14 +535,25 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
     if matches!(args.as_slice(), [flag] if flag == "--install-desktop") {
-        let directory = dirs::data_dir()
-            .ok_or_else(|| io::Error::other("Missing user data directory"))?
-            .join("applications");
-        fs::create_dir_all(&directory)?;
-        let mut file = tempfile::NamedTempFile::new_in(&directory)?;
-        use std::io::Write;
-        file.write_all(include_bytes!("../packaging/xehfinder.desktop"))?;
-        file.persist(directory.join("xehfinder.desktop"))?;
+        let data =
+            dirs::data_dir().ok_or_else(|| io::Error::other("Missing user data directory"))?;
+        for (path, contents) in [
+            (
+                data.join("icons/hicolor/256x256/apps/xehfinder.png"),
+                include_bytes!("../packaging/xehfinder.png").as_slice(),
+            ),
+            (
+                data.join("applications/xehfinder.desktop"),
+                include_bytes!("../packaging/xehfinder.desktop").as_slice(),
+            ),
+        ] {
+            let directory = path.parent().expect("data files have a parent directory");
+            fs::create_dir_all(directory)?;
+            let mut file = tempfile::NamedTempFile::new_in(directory)?;
+            use std::io::Write;
+            file.write_all(contents)?;
+            file.persist(path)?;
+        }
         return Ok(());
     }
     if matches!(args.as_slice(), [flag] if flag == "--desktop") {

@@ -28,7 +28,9 @@ with tempfile.TemporaryDirectory() as scratch:
     subprocess.run([binary, "--install-desktop"], env=env, check=True)
     desktop = home / ".local/share/applications/xehfinder.desktop"
     assert "Exec=xehfinder --desktop" in desktop.read_text()
-    assert "Icon=" not in desktop.read_text()
+    assert "Icon=xehfinder" in desktop.read_text().splitlines()
+    icon = home / ".local/share/icons/hicolor/256x256/apps/xehfinder.png"
+    assert icon.read_bytes()[:24] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + struct.pack(">II", 256, 256)
     path = root / "work"
     path.mkdir()
     for columns in (100, 52):

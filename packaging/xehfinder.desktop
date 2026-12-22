@@ -1,6 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=XEHfinder
+Icon=xehfinder
 Comment=Browse and edit files in QuickShelf
 Exec=xehfinder --desktop
 Terminal=false
