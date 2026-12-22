@@ -1,5 +1,6 @@
 name: Build and test Finder
 on:
+  workflow_dispatch:
   push:
     branches: [dev, pre-prod, prod]
   pull_request:
@@ -9,7 +10,7 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
+      contents: write
       packages: write
     steps:
       - uses: actions/checkout@v4
@@ -35,7 +36,7 @@ jobs:
           path: dist/
           retention-days: 14
       - name: Publish to XEHhq GitHub Packages
-        if: github.event_name == 'push' && github.repository_owner == 'XEHhq'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/pre-prod') && github.repository_owner == 'XEHhq'
         env:
           GHCR_TOKEN: ${{ github.token }}
         run: |
@@ -70,3 +71,41 @@ jobs:
           if [ "$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_REF" | cut -f1)" = "$GITHUB_SHA" ]; then
             oras tag "$package@$digest" "channel-$GITHUB_REF_NAME"
           fi
+
+      - name: Publish private pre-prod download
+        if: github.ref == 'refs/heads/pre-prod' && github.repository_owner == 'XEHhq' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset=xehfinder-x86_64-unknown-linux-gnu
+          (cd dist && sha256sum "$asset" > "$asset.sha256")
+          tag="xehfinder-$GITHUB_SHA"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "XEHfinder pre-prod ($GITHUB_SHA)" "dist/$asset" "dist/$asset.sha256"
+          fi
+
+  promote-pre-prod:
+    name: Promote tested commit to pre-prod
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && github.repository_owner == 'XEHhq'
+    needs: [test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    concurrency:
+      group: promote-pre-prod
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fast-forward pre-prod and run its checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch origin dev
+          if [ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]; then
+            echo "A newer dev commit is available."
+            exit 0
+          fi
+          git push origin "$GITHUB_SHA:refs/heads/pre-prod"
+          gh workflow run ci.yml --ref pre-prod
