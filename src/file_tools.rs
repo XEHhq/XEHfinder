@@ -8,8 +8,45 @@ use std::{
 
 const MAX_PAGES: usize = 250;
 
+pub const MEDIA: &[&str] = &[
+    "aac", "aif", "aiff", "avi", "flac", "m4a", "m4v", "mka", "mkv", "mov", "mp3", "mp4", "oga",
+    "ogg", "opus", "wav", "webm", "wma",
+];
+
+fn audio_format(action: &str) -> Option<(&'static str, &'static str)> {
+    match action {
+        "mp3" => Some(("mp3", "libmp3lame")),
+        "wav" => Some(("wav", "pcm_s16le")),
+        "flac" => Some(("flac", "flac")),
+        "opus" => Some(("opus", "libopus")),
+        "m4a" => Some(("ipod", "aac")),
+        _ => None,
+    }
+}
+
+pub fn is_media(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| MEDIA.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
 pub fn default_output(source: &Path, action: &str) -> io::Result<String> {
     let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+    if action == "gunzip" {
+        let name = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| failure("Enter an output name for this file."))?;
+        return name
+            .strip_suffix(".gz")
+            .filter(|name| !name.is_empty())
+            .map(|name| format!("{name}.decompressed"))
+            .ok_or_else(|| failure("Select a .gz file."));
+    }
+    if action == "gzip" {
+        let name = source.file_name().unwrap_or_default().to_string_lossy();
+        return Ok(format!("{name}.gz"));
+    }
     let suffix = match action {
         "merge" => ".merged.pdf",
         "pages" => ".pages.pdf",
@@ -23,6 +60,11 @@ pub fn default_output(source: &Path, action: &str) -> io::Result<String> {
         "csv" => ".csv",
         "tsv" => ".tsv",
         "json" => ".json",
+        "mp3" => ".mp3",
+        "flac" => ".flac",
+        "wav" => ".wav",
+        "opus" => ".opus",
+        "m4a" => ".m4a",
         _ => return Err(failure("Choose a file tool from the list.")),
     };
     let mut name = format!("{stem}{suffix}");
@@ -216,6 +258,51 @@ pub fn execute(action: &str, source: &Path, target: &Path, argument: &str) -> io
                 &output,
                 run("pdfinfo", &[pdf(source)?.into_os_string()])?.stdout,
             )?;
+        }
+        action if audio_format(action).is_some() => {
+            let (format, codec) = audio_format(action).expect("matched audio format");
+            let source = regular(source)?;
+            if !is_media(&source) {
+                return Err(failure("Choose a supported audio or video file."));
+            }
+            if !destination
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(action))
+            {
+                return Err(failure(format!(
+                    "Use the .{action} extension for the output."
+                )));
+            }
+            let mut args = vec![
+                "-nostdin".into(),
+                "-v".into(),
+                "error".into(),
+                "-protocol_whitelist".into(),
+                "file".into(),
+                "-i".into(),
+                source.into_os_string(),
+                "-map".into(),
+                "0:a:0".into(),
+                "-map_metadata".into(),
+                "-1".into(),
+                "-vn".into(),
+                "-c:a".into(),
+                codec.into(),
+            ];
+            if !argument.trim().is_empty() {
+                if matches!(action, "wav" | "flac") {
+                    return Err(failure("Leave bitrate blank for lossless audio."));
+                }
+                let bitrate = argument
+                    .trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|value| (32..=320).contains(value))
+                    .ok_or_else(|| failure("Enter a bitrate from 32 to 320 kbps."))?;
+                args.extend(["-b:a".into(), format!("{bitrate}k").into()]);
+            }
+            args.extend(["-f".into(), format.into(), output.as_os_str().into()]);
+            run("ffmpeg", &args)?;
         }
         _ => {
             let source = if matches!(action, "zip" | "tar") {

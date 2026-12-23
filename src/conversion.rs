@@ -330,7 +330,11 @@ impl Dialog {
     }
 
     pub fn file_tools(source: &Path) -> Self {
-        const TOOL_FIELDS: &[&str] = &["Action", "Output name", "Pages or additional PDF paths"];
+        const TOOL_FIELDS: &[&str] = &[
+            "Action",
+            "Output name",
+            "Pages, PDF paths, or audio bitrate",
+        ];
         let default = match source
             .extension()
             .and_then(|ext| ext.to_str())
@@ -338,7 +342,18 @@ impl Dialog {
             .as_deref()
         {
             Some("pdf") => "merge",
+            Some("gz")
+                if !source
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .ends_with(".tar.gz") =>
+            {
+                "gunzip"
+            }
             Some("zip" | "tar" | "gz" | "xz" | "bz2" | "tgz") => "unpack",
+            _ if crate::file_tools::is_media(source) => "mp3",
             Some("csv" | "tsv") => "json",
             Some("json") => "csv",
             _ => "zip",
@@ -383,7 +398,7 @@ impl Dialog {
         let rows = Layout::vertical([
             Constraint::Length(2),
             Constraint::Min(0),
-            Constraint::Length(if self.file_tools { 4 } else { 2 }),
+            Constraint::Length(if self.file_tools { 5 } else { 2 }),
         ])
         .split(area);
         frame.render_widget(
@@ -441,7 +456,8 @@ impl Dialog {
         } else if state.message.is_empty() && self.file_tools {
             "Tab Next · Ctrl+S Run · Esc Back
 PDF: merge, pages, split, text, info
-Archives: zip, tar, unpack, list
+Archives: zip, tar, unpack, list, gzip, gunzip
+Audio: mp3, wav, flac, opus, m4a
 Tables: csv, tsv, json"
         } else if state.message.is_empty() {
             "Tab Next · Ctrl+S Convert · Esc Back   |   fit / crop / pad / stretch\nFormats: PNG JPEG WebP AVIF HEIC GIF BMP TIFF ICO PPM PDF"

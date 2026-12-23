@@ -69,3 +69,29 @@ with tempfile.TemporaryDirectory() as directory:
     assert tsv.read_text() == "name\tcity\nAna\tPortland, OR\n"
     operation("csv", tsv, root / "restored.csv")
     assert (root / "restored.csv").read_text() == csv.read_text()
+
+    compressed = root / "example.csv.gz"
+    operation("gzip", csv, compressed)
+    expanded = root / "expanded.csv"
+    operation("gunzip", compressed, expanded)
+    assert expanded.read_bytes() == csv.read_bytes()
+
+    wave = root / "tone.wav"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                    "sine=frequency=440:duration=0.25", wave], check=True)
+    lossless = root / "tone.flac"
+    operation("flac", wave, lossless)
+    assert lossless.read_bytes().startswith(b"fLaC")
+    clip = root / "video.mkv"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                    "color=size=32x32:duration=0.25", "-i", wave,
+                    "-c:v", "ffv1", "-c:a", "pcm_s16le", "-shortest", clip], check=True)
+    audio = root / "extracted.mp3"
+    operation("mp3", clip, audio, "128")
+    probe = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name",
+         "-of", "json", audio], text=True,
+    )
+    assert json.loads(probe)["streams"] == [{"codec_name": "mp3", "codec_type": "audio"}]
+    operation("mp3", clip, root / "invalid.mp3", "900", success=False)
+    assert not (root / "invalid.mp3").exists()

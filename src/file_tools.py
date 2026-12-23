@@ -1,5 +1,6 @@
 """Archive and table operations for XEHfinder's private staging directory."""
 import csv
+import gzip
 import json
 import shutil
 import stat
@@ -117,15 +118,32 @@ def table(action, source, target):
             writer.writerows(rows)
 
 
+def gzip_file(action, source, target):
+    if action == "gzip":
+        with source.open("rb") as reader, target.open("xb") as destination:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=destination, mtime=0) as writer:
+                shutil.copyfileobj(reader, writer)
+    else:
+        with gzip.open(source, "rb") as reader, target.open("xb") as writer:
+            total = 0
+            for chunk in iter(lambda: reader.read(1024**2), b""):
+                total += len(chunk)
+                if total > MAX_BYTES:
+                    raise ValueError("Decompressed file exceeds the 512 MiB limit")
+                writer.write(chunk)
+
+
 action, source, target = sys.argv[1:]
 try:
     if action in ("zip", "tar"):
         create(action, Path(source), Path(target))
     elif action in ("unpack", "list"):
         handle_archive(action, Path(source), Path(target))
+    elif action in ("gzip", "gunzip"):
+        gzip_file(action, Path(source), Path(target))
     elif action in ("csv", "tsv", "json"):
         table(action, Path(source), Path(target))
     else:
         raise ValueError("Unknown file tool")
-except (OSError, ValueError, RuntimeError, tarfile.TarError, zipfile.BadZipFile, csv.Error) as error:
+except (OSError, EOFError, ValueError, RuntimeError, tarfile.TarError, zipfile.BadZipFile, csv.Error) as error:
     sys.exit(str(error))

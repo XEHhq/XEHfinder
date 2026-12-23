@@ -91,8 +91,12 @@ are preserved. The original selection remains available in Finder.
 | `text`, `info` | Export selectable PDF text or document information to a text file. |
 | `zip`, `tar` | Compress the selected file or folder into ZIP or TAR.GZ. |
 | `unpack`, `list` | Extract an archive into a new folder or save its file listing. |
+| `gzip`, `gunzip` | Compress or decompress a single file. |
+| `mp3`, `wav`, `flac`, `opus`, `m4a` | Convert audio or extract the first audio track from a video. |
 | `csv`, `tsv`, `json` | Convert a CSV, TSV or JSON table. JSON uses an array of records with scalar values. |
 
+Audio tools use FFmpeg. For MP3, Opus, or M4A, the optional argument is
+a bitrate in kbps from 32 to 320. WAV and FLAC are lossless.
 PDF tools use Poppler and do not perform OCR on scanned pages. Archive and
 table tools use Python 3. Archive extraction accepts regular files and
 directories, and skips extraction if a member is unsafe or exceeds the
@@ -103,4 +107,5 @@ xehfinder --file-tool merge first.pdf combined.pdf 'second.pdf | third.pdf'
 xehfinder --file-tool pages document.pdf selected.pdf '3,1-2'
 xehfinder --file-tool zip Documents documents.zip
 xehfinder --file-tool json table.csv table.json
+xehfinder --file-tool mp3 clip.mp4 audio.mp3 128
 ```
