@@ -18,7 +18,7 @@ pub struct Options<'a> {
     pub page: &'a str,
 }
 
-fn failure(message: impl Into<String>) -> io::Error {
+pub(crate) fn failure(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }
 
@@ -35,10 +35,11 @@ fn coder(ext: &str) -> &str {
     }
 }
 
-fn run(program: &str, args: &[OsString]) -> io::Result<Output> {
+pub(crate) fn run(program: &str, args: &[OsString]) -> io::Result<Output> {
     let output = Command::new("timeout")
         .args(["--kill-after=2s", "45s", program])
         .args(args)
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .output()?;
     if output.status.success() {
@@ -304,7 +305,9 @@ const FIELDS: [&str; 6] = [
 
 pub struct Dialog {
     source: PathBuf,
-    fields: [Input; FIELDS.len()],
+    fields: Vec<Input>,
+    labels: &'static [&'static str],
+    file_tools: bool,
     selected: usize,
     job: Option<std::thread::JoinHandle<io::Result<PathBuf>>>,
 }
@@ -323,35 +326,74 @@ impl Dialog {
             "82",
             "1",
         ];
-        let mut fields = std::array::from_fn(|i| {
-            let mut input = Input::new(FIELDS[i]).placeholder(match i {
-                1 => "Automatic name",
-                2 => "Keep size, 1280x720, or 16:9",
-                _ => "",
-            });
-            input.value = defaults[i].into();
-            input.cursor = input.value.len();
-            input
-        });
+        Ok(Self::form(source, &FIELDS, &defaults, false))
+    }
+
+    pub fn file_tools(source: &Path) -> Self {
+        const TOOL_FIELDS: &[&str] = &["Action", "Output name", "Pages or additional PDF paths"];
+        let default = match source
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("pdf") => "merge",
+            Some("zip" | "tar" | "gz" | "xz" | "bz2" | "tgz") => "unpack",
+            Some("csv" | "tsv") => "json",
+            Some("json") => "csv",
+            _ => "zip",
+        };
+        Self::form(source, TOOL_FIELDS, &[default, "", ""], true)
+    }
+
+    fn form(
+        source: &Path,
+        labels: &'static [&'static str],
+        defaults: &[&str],
+        file_tools: bool,
+    ) -> Self {
+        let mut fields = labels
+            .iter()
+            .enumerate()
+            .map(|(index, label)| {
+                let placeholder = match (file_tools, index) {
+                    (_, 1) => "Automatic name",
+                    (true, 2) => "3,1-2 or second.pdf | third.pdf",
+                    (false, 2) => "Keep size, 1280x720, or 16:9",
+                    _ => "",
+                };
+                let mut input = Input::new(*label).placeholder(placeholder);
+                input.value = defaults[index].into();
+                input.cursor = input.value.len();
+                input
+            })
+            .collect::<Vec<_>>();
         fields[0].focused = true;
-        Ok(Self {
+        Self {
             source: source.to_owned(),
             fields,
+            labels,
+            file_tools,
             selected: 0,
             job: None,
-        })
+        }
     }
 
     pub fn render(&self, frame: &mut Frame<'_>, area: Rect, state: &AppState, style: Style) {
         let rows = Layout::vertical([
             Constraint::Length(2),
             Constraint::Min(0),
-            Constraint::Length(2),
+            Constraint::Length(if self.file_tools { 4 } else { 2 }),
         ])
         .split(area);
         frame.render_widget(
             Paragraph::new(format!(
-                "Convert · {}",
+                "{} · {}",
+                if self.file_tools {
+                    "File tools"
+                } else {
+                    "Convert"
+                },
                 crate::files::display(
                     &self
                         .source
@@ -365,16 +407,16 @@ impl Dialog {
         );
         let max_rows = usize::from(rows[1].height / 4).max(1);
         let start = self.selected.saturating_add(1).saturating_sub(max_rows);
-        for (row, index) in (start..FIELDS.len()).take(max_rows).enumerate() {
+        for (row, index) in (start..self.labels.len()).take(max_rows).enumerate() {
             let y = rows[1].y + row as u16 * 4;
             let available = rows[1].bottom().saturating_sub(y);
             if available == 0 {
                 break;
             }
             let label = if index == self.selected {
-                format!("› {}", FIELDS[index])
+                format!("› {}", self.labels[index])
             } else {
-                FIELDS[index].into()
+                self.labels[index].into()
             };
             frame.render_widget(
                 Paragraph::new(label).style(style),
@@ -396,6 +438,11 @@ impl Dialog {
         }
         let text = if self.job.is_some() {
             "Converting…"
+        } else if state.message.is_empty() && self.file_tools {
+            "Tab Next · Ctrl+S Run · Esc Back
+PDF: merge, pages, split, text, info
+Archives: zip, tar, unpack, list
+Tables: csv, tsv, json"
         } else if state.message.is_empty() {
             "Tab Next · Ctrl+S Convert · Esc Back   |   fit / crop / pad / stretch\nFormats: PNG JPEG WebP AVIF HEIC GIF BMP TIFF ICO PPM PDF"
         } else {
@@ -415,28 +462,47 @@ impl Dialog {
             {
                 self.fields[self.selected].focused = false;
                 let step = if matches!(key.code, Key::BackTab | Key::Up) {
-                    FIELDS.len() - 1
+                    self.fields.len() - 1
                 } else {
                     1
                 };
-                self.selected = (self.selected + step) % FIELDS.len();
+                self.selected = (self.selected + step) % self.fields.len();
                 self.fields[self.selected].focused = true;
             }
             Event::Key(key) if key.modifiers.ctrl && key.code == Key::Char('s') => {
                 let source = self.source.clone();
-                let [format, name, geometry, mode, quality, page] = self
+                let values = self
                     .fields
-                    .each_ref()
-                    .map(|input| input.value.trim().to_owned());
+                    .iter()
+                    .map(|input| input.value.trim().to_owned())
+                    .collect::<Vec<_>>();
+                let file_tools = self.file_tools;
                 self.job = Some(std::thread::spawn(move || {
+                    let parent = source
+                        .parent()
+                        .ok_or_else(|| failure("Missing source directory"))?;
+                    if file_tools {
+                        let [action, name, argument] = values.as_slice() else {
+                            unreachable!("file tools form")
+                        };
+                        let action = action.to_ascii_lowercase();
+                        let name = if name.is_empty() {
+                            crate::file_tools::default_output(&source, &action)?
+                        } else {
+                            name.clone()
+                        };
+                        let target = crate::files::child(parent, &name)?;
+                        crate::file_tools::execute(&action, &source, &target, argument)?;
+                        return Ok(target);
+                    }
+                    let [format, name, geometry, mode, quality, page] = values.as_slice() else {
+                        unreachable!("conversion form")
+                    };
                     if !RASTER.contains(&format.to_ascii_lowercase().as_str())
                         && !format.eq_ignore_ascii_case("pdf")
                     {
                         return Err(failure("Choose a supported raster format or PDF."));
                     }
-                    let parent = source
-                        .parent()
-                        .ok_or_else(|| failure("Missing source directory"))?;
                     let name = if name.is_empty() {
                         format!(
                             "{}.converted.{}",
@@ -444,18 +510,18 @@ impl Dialog {
                             format.to_ascii_lowercase()
                         )
                     } else {
-                        name
+                        name.clone()
                     };
                     let target = crate::files::child(parent, &name)?;
                     convert(
                         &source,
                         &target,
                         &Options {
-                            format: &format,
-                            geometry: &geometry,
-                            mode: &mode,
-                            quality: &quality,
-                            page: &page,
+                            format,
+                            geometry,
+                            mode,
+                            quality,
+                            page,
                         },
                     )?;
                     Ok(target)

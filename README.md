@@ -13,6 +13,7 @@ The three panes show bookmarks, folders and files, and metadata for the selected
 | --- | --- |
 | Arrows, Page Up and Page Down | Select |
 | Enter | Browse a folder or open a file in Finder |
+| t | Open File Tools for the selected item |
 | c | Convert or compress the selected image or PDF page |
 | F11 | Expand the file pane or restore the sidebars |
 | Esc, q | Back or cancel, quit from the browser |
@@ -74,4 +75,32 @@ On Arch Linux, those commands are provided by `imagemagick` and `poppler`.
 ```sh
 xehfinder --convert photo.png photo.pdf 1280x720 crop 80
 xehfinder --convert document.pdf page.jpg 1600x900 pad 70 2
+```
+
+## File tools
+
+Select a file or folder and press **T** (lowercase `t`). Enter an action,
+optionally name the output, and press **Ctrl+S**. Existing files and folders
+are preserved. The original selection remains available in Finder.
+
+| Action | Result |
+| --- | --- |
+| `merge` | Append PDFs after the selected PDF, in the order entered. Separate paths with `\|`. |
+| `pages` | Extract or reorder pages into a new PDF. Use `3,1-2` or `5-2`. |
+| `split` | Save each page as a separate PDF in a new folder. |
+| `text`, `info` | Export selectable PDF text or document information to a text file. |
+| `zip`, `tar` | Compress the selected file or folder into ZIP or TAR.GZ. |
+| `unpack`, `list` | Extract an archive into a new folder or save its file listing. |
+| `csv`, `tsv`, `json` | Convert a CSV, TSV or JSON table. JSON uses an array of records with scalar values. |
+
+PDF tools use Poppler and do not perform OCR on scanned pages. Archive and
+table tools use Python 3. Archive extraction accepts regular files and
+directories, and skips extraction if a member is unsafe or exceeds the
+entry and size limits.
+
+```sh
+xehfinder --file-tool merge first.pdf combined.pdf 'second.pdf | third.pdf'
+xehfinder --file-tool pages document.pdf selected.pdf '3,1-2'
+xehfinder --file-tool zip Documents documents.zip
+xehfinder --file-tool json table.csv table.json
 ```

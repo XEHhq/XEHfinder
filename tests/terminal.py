@@ -80,9 +80,7 @@ with tempfile.TemporaryDirectory() as scratch:
                 keys(b"r", b"Rename")
                 keys(b"changed.txt\r", b"changed.txt")
                 assert (path / "changed.txt").is_file()
-                keys(b"y", b"destination")
-                keys(b"\x1b[A", b"folder")
-                keys(b"\r", b"/folder")
+                keys(b"y\x1b[A\r", b"/folder")
                 keys(b"p", b"changed.txt")
                 assert (path / "folder/changed.txt").is_file()
                 os.write(master, b"p")
@@ -98,6 +96,15 @@ with tempfile.TemporaryDirectory() as scratch:
                 while (path / "folder/changed.txt").read_text() != "unicode é" and time.monotonic() < deadline:
                     time.sleep(0.05)
                 assert (path / "folder/changed.txt").read_text() == "unicode é"
+                keys(b"\x1b", b"Files")
+                keys(b"t", b"File tools")
+                os.write(master, b"\x13")
+                deadline = time.monotonic() + 8
+                archive = path / "folder/changed.zip"
+                while not archive.is_file() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                assert archive.is_file()
+                wait_for(b"Saved")
                 keys(b"\x1b", b"Files")
             os.write(master, b"\x1b")
             time.sleep(0.25)

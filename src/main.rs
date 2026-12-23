@@ -1,6 +1,7 @@
 mod config;
 mod conversion;
 mod document;
+mod file_tools;
 mod files;
 
 use config::{Config, Palette, Pane};
@@ -219,6 +220,9 @@ impl Finder {
                 } else {
                     Pane::Places
                 };
+            }
+            Key::Char('t') => {
+                self.converter = Some(conversion::Dialog::file_tools(&self.selected()?.path));
             }
             Key::Char('c') => {
                 self.converter = Some(conversion::Dialog::new(&self.selected()?.path)?);
@@ -449,7 +453,7 @@ impl Component for Finder {
             input.render(frame, rows[2], state);
         } else {
             frame.render_widget(Paragraph::new(if state.message.is_empty() {
-                "Enter Open · c Convert · F11 Focus files · Tab Places · / Filter · g Go · n/N New · r Rename · y/x/p Copy/Cut/Paste · Del Trash · q Quit"
+                "Enter Open · c Convert · t Tools · F11 Focus files · Tab Places · / Filter · g Go · n/N New · r Rename · y/x/p Copy/Cut/Paste · Del Trash · q Quit"
             } else { &state.message }).wrap(Wrap { trim: true }).style(style), rows[2]);
         }
     }
@@ -543,6 +547,19 @@ impl Component for Finder {
 }
 fn main() -> io::Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if let [flag, action, source, target, extra @ ..] = args.as_slice() {
+        if flag == "--file-tool" && extra.len() <= 1 {
+            return file_tools::execute(
+                &action.to_string_lossy(),
+                Path::new(source),
+                Path::new(target),
+                &extra
+                    .first()
+                    .map(|value| value.to_string_lossy())
+                    .unwrap_or_default(),
+            );
+        }
+    }
     if let [flag, source, target, options @ ..] = args.as_slice() {
         if flag == "--convert" {
             use std::path::Path;
@@ -576,6 +593,7 @@ fn main() -> io::Result<()> {
     if matches!(args.as_slice(), [flag] if flag == "--help") {
         println!("Usage: xehfinder [DIRECTORY | --desktop | --print-config | --version]");
         println!("       xehfinder --convert INPUT OUTPUT [SIZE [MODE [QUALITY [PAGE]]]]");
+        println!("       xehfinder --file-tool ACTION INPUT OUTPUT [PAGES_OR_PDF_PATHS]");
         return Ok(());
     }
     if matches!(args.as_slice(), [flag] if flag == "--version") {
