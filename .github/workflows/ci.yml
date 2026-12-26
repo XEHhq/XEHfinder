@@ -28,6 +28,7 @@ jobs:
       - run: python3 tests/terminal.py target/release/xehfinder
       - run: python3 tests/conversion.py target/release/xehfinder
       - run: python3 tests/file_tools.py target/release/xehfinder
+      - run: python3 tests/selection.py target/release/xehfinder
       - name: Package tested executable
         run: |
           mkdir dist
@@ -77,6 +78,7 @@ jobs:
           python3 ../tests/terminal.py "$verified/xehfinder-x86_64-unknown-linux-gnu"
           python3 ../tests/conversion.py "$verified/xehfinder-x86_64-unknown-linux-gnu"
           python3 ../tests/file_tools.py "$verified/xehfinder-x86_64-unknown-linux-gnu"
+          python3 ../tests/selection.py "$verified/xehfinder-x86_64-unknown-linux-gnu"
           if [ "$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_REF" | cut -f1)" = "$GITHUB_SHA" ]; then
             oras tag "$package@$digest" "channel-$GITHUB_REF_NAME"
           fi

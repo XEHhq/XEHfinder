@@ -339,3 +339,26 @@ pub fn execute(action: &str, source: &Path, target: &Path, argument: &str) -> io
     }
     Ok(())
 }
+
+pub(crate) fn archive_selection(kind: &str, paths: &[PathBuf], target: &Path) -> io::Result<()> {
+    let mut args = vec![
+        "-I".into(),
+        "-c".into(),
+        include_str!("file_tools.py").into(),
+        format!("selection-{kind}").into(),
+        target.as_os_str().into(),
+    ];
+    for path in paths {
+        args.push(path.as_os_str().into());
+    }
+    run("python3", &args)?;
+    Ok(())
+}
+
+pub(crate) fn merge_selection(paths: &[PathBuf], target: &Path) -> io::Result<()> {
+    let inputs = paths
+        .iter()
+        .map(|path| pdf(path))
+        .collect::<io::Result<Vec<_>>>()?;
+    unite(inputs, target)
+}

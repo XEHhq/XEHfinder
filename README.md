@@ -13,7 +13,7 @@ The three panes show bookmarks, folders and files, and metadata for the selected
 | --- | --- |
 | Arrows, Page Up and Page Down | Select |
 | Enter | Browse a folder or open a file in Finder |
-| t | Open File Tools for the selected item |
+| Space, t | Mark items, open their File Tools menu |
 | c | Convert or compress the selected image or PDF page |
 | F11 | Expand the file pane or restore the sidebars |
 | Esc, q | Back or cancel, quit from the browser |
@@ -79,9 +79,17 @@ xehfinder --convert document.pdf page.jpg 1600x900 pad 70 2
 
 ## File tools
 
-Select a file or folder and press **T** (lowercase `t`). Enter an action,
-optionally name the output, and press **Ctrl+S**. Existing files and folders
-are preserved. The original selection remains available in Finder.
+Press **Space** to mark files or folders as one group, then press **t** or
+right-click to open the File Tools menu inside the browser. With no marks,
+the menu uses the focused item. **Enter** runs the chosen action or opens
+its options in the side panel. **Esc** clears marks from the browser.
+
+The menu offers actions supported by the whole selection. For example,
+selecting two PNGs and a PDF offers JPG export using the PDF's first page.
+Selecting ZIP and TAR.GZ archives offers **Extract all archives**. A group
+of mixed files can be archived together. Successful batch actions publish
+a new numbered `Finder exports` directory beside the source files.
+
 
 | Action | Result |
 | --- | --- |

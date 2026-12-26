@@ -329,36 +329,13 @@ impl Dialog {
         Ok(Self::form(source, &FIELDS, &defaults, false))
     }
 
-    pub fn file_tools(source: &Path) -> Self {
-        const TOOL_FIELDS: &[&str] = &[
-            "Action",
-            "Output name",
-            "Pages, PDF paths, or audio bitrate",
-        ];
-        let default = match source
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            Some("pdf") => "merge",
-            Some("gz")
-                if !source
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_ascii_lowercase()
-                    .ends_with(".tar.gz") =>
-            {
-                "gunzip"
-            }
-            Some("zip" | "tar" | "gz" | "xz" | "bz2" | "tgz") => "unpack",
-            _ if crate::file_tools::is_media(source) => "mp3",
-            Some("csv" | "tsv") => "json",
-            Some("json") => "csv",
-            _ => "zip",
-        };
-        Self::form(source, TOOL_FIELDS, &[default, "", ""], true)
+    pub fn file_tools_with_action(source: &Path, action: &str) -> Self {
+        const TOOL_FIELDS: &[&str] = &["Action", "Output name", "Pages or additional PDF paths"];
+        let mut dialog = Self::form(source, TOOL_FIELDS, &[action, "", ""], true);
+        dialog.fields[0].focused = false;
+        dialog.selected = 2;
+        dialog.fields[2].focused = true;
+        dialog
     }
 
     fn form(

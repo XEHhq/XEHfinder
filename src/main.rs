@@ -3,6 +3,7 @@ mod conversion;
 mod document;
 mod file_tools;
 mod files;
+mod selection;
 
 use config::{Config, Palette, Pane};
 use files::Entry;
@@ -61,6 +62,9 @@ struct Finder {
     document: Option<document::Document>,
     converter: Option<conversion::Dialog>,
     wide: bool,
+    marks: Vec<PathBuf>,
+    tools: Option<(Vec<PathBuf>, Vec<selection::Action>, usize)>,
+    work: Option<std::thread::JoinHandle<io::Result<PathBuf>>>,
 }
 impl Finder {
     fn new(path: PathBuf) -> io::Result<Self> {
@@ -83,6 +87,9 @@ impl Finder {
             document: None,
             converter: None,
             wide: false,
+            marks: Vec::new(),
+            tools: None,
+            work: None,
         })
     }
     fn navigate(&mut self, path: &Path) -> io::Result<()> {
@@ -90,6 +97,7 @@ impl Finder {
         let entries = files::list(&path, self.config.show_hidden)?;
         if path != self.directory {
             self.history.push(self.directory.clone());
+            self.marks.clear();
         }
         self.directory = path;
         self.entries = entries;
@@ -100,6 +108,8 @@ impl Finder {
     }
     fn refresh(&mut self) -> io::Result<()> {
         self.entries = files::list(&self.directory, self.config.show_hidden)?;
+        self.marks
+            .retain(|path| self.entries.iter().any(|entry| &entry.path == path));
         self.selected = self.selected.min(self.visible().len().saturating_sub(1));
         Ok(())
     }
@@ -183,10 +193,78 @@ impl Finder {
                 .min(self.visible().len().saturating_sub(1));
         }
     }
+    fn open_tools(&mut self) -> io::Result<()> {
+        let paths = if self.marks.is_empty() {
+            vec![self.selected()?.path.clone()]
+        } else {
+            self.marks.clone()
+        };
+        let actions = selection::actions(&paths);
+        if actions.is_empty() {
+            return Err(io::Error::other("No file tools apply to this selection."));
+        }
+        self.tools = Some((paths, actions, 0));
+        Ok(())
+    }
+
+    fn toggle_mark(&mut self) -> io::Result<()> {
+        let path = self.selected()?.path.clone();
+        if let Some(index) = self.marks.iter().position(|marked| marked == &path) {
+            self.marks.remove(index);
+        } else if self
+            .marks
+            .first()
+            .is_some_and(|first| first.is_dir() != path.is_dir())
+        {
+            return Err(io::Error::other("Select files or folders as one group."));
+        } else if path.is_file() || path.is_dir() {
+            self.marks.push(path);
+        }
+        Ok(())
+    }
+
+    fn tools_key(&mut self, key: &Key) -> io::Result<()> {
+        let (paths, actions, cursor) = self.tools.as_mut().expect("open tools menu");
+        match key {
+            Key::Up => *cursor = cursor.saturating_sub(1),
+            Key::Down => *cursor = (*cursor + 1).min(actions.len() - 1),
+            Key::Esc => self.tools = None,
+            Key::Enter => {
+                let action = actions[*cursor];
+                let paths = paths.clone();
+                self.tools = None;
+                if let selection::Action::Configure(tool) = action {
+                    self.converter = Some(if tool == "convert" {
+                        conversion::Dialog::new(&paths[0])?
+                    } else {
+                        conversion::Dialog::file_tools_with_action(&paths[0], tool)
+                    });
+                } else {
+                    let directory = self.directory.clone();
+                    self.work = Some(std::thread::spawn(move || {
+                        selection::run(&directory, &paths, action)
+                    }));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn tool_area(area: Rect) -> Rect {
+        let width = (area.width / 2).max(36).min(area.width);
+        Rect {
+            x: area.right().saturating_sub(width),
+            width,
+            ..area
+        }
+    }
+
     fn key(&mut self, key: &Key, state: &mut AppState) -> io::Result<()> {
         match key {
             Key::Char('q') => state.running = false,
             Key::Esc => {
+                self.marks.clear();
                 self.filter.clear();
                 self.selected = 0;
             }
@@ -221,9 +299,9 @@ impl Finder {
                     Pane::Places
                 };
             }
-            Key::Char('t') => {
-                self.converter = Some(conversion::Dialog::file_tools(&self.selected()?.path));
-            }
+            Key::Char('t') => self.open_tools()?,
+            Key::Char(' ') if self.focus == Pane::Files => self.toggle_mark()?,
+            Key::Char('c') if !self.marks.is_empty() => self.open_tools()?,
             Key::Char('c') => {
                 self.converter = Some(conversion::Dialog::new(&self.selected()?.path)?);
             }
@@ -344,10 +422,6 @@ impl Component for Finder {
         let p = &self.palette;
         let style = Style::default().fg(p.text).bg(p.surface);
         frame.render_widget(Block::default().style(style), area);
-        if let Some(converter) = &self.converter {
-            converter.render(frame, area, state, style);
-            return;
-        }
         if let Some(document) = &self.document {
             document.render(frame, area, state, style);
             return;
@@ -416,7 +490,15 @@ impl Component for Finder {
                         } else {
                             ("FILE", p.text)
                         };
-                        (format!(" {label:<4} {}", entry.name), style.fg(color))
+                        let marked = if self.marks.contains(&entry.path) {
+                            "[x]"
+                        } else {
+                            "   "
+                        };
+                        (
+                            format!(" {marked} {label:<4} {}", entry.name),
+                            style.fg(color),
+                        )
                     }),
                     self.selected,
                     self.focus == pane,
@@ -453,16 +535,67 @@ impl Component for Finder {
             input.render(frame, rows[2], state);
         } else {
             frame.render_widget(Paragraph::new(if state.message.is_empty() {
-                "Enter Open · c Convert · t Tools · F11 Focus files · Tab Places · / Filter · g Go · n/N New · r Rename · y/x/p Copy/Cut/Paste · Del Trash · q Quit"
+                "Enter Open · Space Mark · t Tools · c Convert · F11 Focus files · Tab Places · / Filter · g Go · n/N New · r Rename · y/x/p Copy/Cut/Paste · Del Trash · q Quit"
             } else { &state.message }).wrap(Wrap { trim: true }).style(style), rows[2]);
+        }
+        if let Some((paths, actions, cursor)) = &self.tools {
+            let area = Self::tool_area(rows[1]);
+            let panel = Block::default()
+                .title(format!(" File tools · {} selected ", paths.len()))
+                .borders(Borders::ALL)
+                .style(style);
+            let inner = panel.inner(area);
+            frame.render_widget(ratatui::widgets::Clear, area);
+            frame.render_widget(panel, area);
+            self.draw_list(
+                frame,
+                inner,
+                actions.iter().map(|action| (action.label(), style)),
+                *cursor,
+                true,
+            );
+        } else if let Some(converter) = &self.converter {
+            let area = Self::tool_area(area);
+            frame.render_widget(ratatui::widgets::Clear, area);
+            frame.render_widget(Block::default().style(style), area);
+            converter.render(frame, area, state, style);
         }
     }
     fn after_render(&mut self, _: Rect, state: &mut AppState) {
+        if self.work.as_ref().is_some_and(|job| job.is_finished()) {
+            if let Some(job) = self.work.take() {
+                let message = match job.join() {
+                    Ok(Ok(path)) => {
+                        self.marks.clear();
+                        let _ = self.refresh();
+                        format!("Saved {}", files::display(&path.to_string_lossy()))
+                    }
+                    Ok(Err(error)) => error.to_string(),
+                    Err(_) => "File tool stopped.".into(),
+                };
+                state.set_message(message);
+            }
+        }
         if let Some(converter) = &mut self.converter {
             converter.update(state);
         }
     }
     fn handle_event(&mut self, event: &Event, state: &mut AppState) -> EventOutcome {
+        if self.work.is_some() {
+            return EventOutcome::Consumed;
+        }
+        if self.tools.is_some() {
+            if let Event::Key(key) = event {
+                state.clear_message();
+                if let Err(error) = self.tools_key(&key.code) {
+                    state.set_message(error.to_string());
+                }
+                if self.work.is_some() {
+                    state.set_message("Working on the selected files…");
+                }
+            }
+            return EventOutcome::Consumed;
+        }
         if let Some(converter) = &mut self.converter {
             if converter.event(event, state) {
                 self.converter = None;
@@ -511,7 +644,7 @@ impl Component for Finder {
                     Ok(())
                 }
                 Event::Mouse(MouseCodeEvent::Press {
-                    button: MouseButton::Left,
+                    button: button @ (MouseButton::Left | MouseButton::Right),
                     column,
                     row,
                 }) => {
@@ -531,6 +664,15 @@ impl Component for Finder {
                             if target < count {
                                 self.focus = pane;
                                 *index = target;
+                                if *button == MouseButton::Right && pane == Pane::Files {
+                                    return match self.open_tools() {
+                                        Ok(()) => EventOutcome::Consumed,
+                                        Err(error) => {
+                                            state.set_message(error.to_string());
+                                            EventOutcome::Consumed
+                                        }
+                                    };
+                                }
                             }
                         }
                     }

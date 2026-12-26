@@ -98,14 +98,13 @@ with tempfile.TemporaryDirectory() as scratch:
                 assert (path / "folder/changed.txt").read_text() == "unicode é"
                 keys(b"\x1b", b"Files")
                 keys(b"t", b"File tools")
-                os.write(master, b"\x13")
+                os.write(master, b"\r")
                 deadline = time.monotonic() + 8
-                archive = path / "folder/changed.zip"
+                archive = path / "folder/Finder exports 1/selection.zip"
                 while not archive.is_file() and time.monotonic() < deadline:
                     time.sleep(0.05)
                 assert archive.is_file()
                 wait_for(b"Saved")
-                keys(b"\x1b", b"Files")
             os.write(master, b"\x1b")
             time.sleep(0.25)
             assert process.poll() is None

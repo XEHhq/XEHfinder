@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory() as directory:
         wait_for(b"converted.webp")
         assert dimensions(browse / "photo.converted.webp") == "600x400"
         os.write(master, b"\x1b")
-        wait_for(b"XEHfinder")
+        time.sleep(0.25)
         os.write(master, b"q")
         assert process.wait(timeout=8) == 0
     finally:

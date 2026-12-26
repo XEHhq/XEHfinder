@@ -13,14 +13,14 @@ MAX_ENTRIES = 20000
 MAX_BYTES = 512 * 1024**2
 
 
-def archive_entries(source):
-    paths = [source]
+def archive_entries(sources):
+    paths = [(source, source.parent) for source in reversed(sources)]
     count = total = 0
     while paths:
-        path = paths.pop()
+        path, parent = paths.pop()
         kind = path.lstat().st_mode
         if stat.S_ISDIR(kind):
-            paths.extend(sorted(path.iterdir(), reverse=True))
+            paths.extend((child, parent) for child in sorted(path.iterdir(), reverse=True))
         elif stat.S_ISREG(kind):
             total += path.stat().st_size
         else:
@@ -28,17 +28,17 @@ def archive_entries(source):
         count += 1
         if count > MAX_ENTRIES or total > MAX_BYTES:
             raise ValueError("Archive exceeds the 20,000 entry or 512 MiB limit")
-        yield path, path.relative_to(source.parent).as_posix()
+        yield path, path.relative_to(parent).as_posix()
 
 
-def create(action, source, target):
+def create(action, sources, target):
     if action == "zip":
         with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
-            for path, name in archive_entries(source):
+            for path, name in archive_entries(sources):
                 archive.write(path, name)
     else:
         with tarfile.open(target, "x:gz") as archive:
-            for path, name in archive_entries(source):
+            for path, name in archive_entries(sources):
                 archive.add(path, name, recursive=False)
 
 
@@ -133,10 +133,15 @@ def gzip_file(action, source, target):
                 writer.write(chunk)
 
 
-action, source, target = sys.argv[1:]
+action = sys.argv[1]
 try:
+    if action.startswith("selection-"):
+        target, *sources = map(Path, sys.argv[2:])
+        create(action.removeprefix("selection-"), sources, target)
+        sys.exit(0)
+    source, target = sys.argv[2:]
     if action in ("zip", "tar"):
-        create(action, Path(source), Path(target))
+        create(action, [Path(source)], Path(target))
     elif action in ("unpack", "list"):
         handle_archive(action, Path(source), Path(target))
     elif action in ("gzip", "gunzip"):
