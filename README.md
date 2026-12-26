@@ -80,7 +80,8 @@ xehfinder --convert document.pdf page.jpg 1600x900 pad 70 2
 ## File tools
 
 Press **Space** to mark files or folders as one group, then press **t** or
-right-click to open the File Tools menu inside the browser. With no marks,
+right-click to open the File Tools menu inside the browser. Click an action or
+choose it with the arrow keys and Enter. With no marks,
 the menu uses the focused item. **Enter** runs the chosen action or opens
 its options in the side panel. **Esc** clears marks from the browser.
 
@@ -90,12 +91,12 @@ Selecting ZIP and TAR.GZ archives offers **Extract all archives**. A group
 of mixed files can be archived together. Successful batch actions publish
 a new numbered `Finder exports` directory beside the source files.
 
-
 | Action | Result |
 | --- | --- |
 | `merge` | Append PDFs after the selected PDF, in the order entered. Separate paths with `\|`. |
 | `pages` | Extract or reorder pages into a new PDF. Use `3,1-2` or `5-2`. |
 | `split` | Save each page as a separate PDF in a new folder. |
+| `svg` | Export the first PDF page as SVG, preserving vector graphics and embedded raster images. |
 | `text`, `info` | Export selectable PDF text or document information to a text file. |
 | `zip`, `tar` | Compress the selected file or folder into ZIP or TAR.GZ. |
 | `unpack`, `list` | Extract an archive into a new folder or save its file listing. |

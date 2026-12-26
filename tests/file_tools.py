@@ -42,6 +42,8 @@ with tempfile.TemporaryDirectory() as directory:
     operation("split", reordered, root / "pages")
     assert len(list((root / "pages").glob("page-*.pdf"))) == 3
     operation("text", first, root / "text.txt")
+    operation("svg", first, root / "page.svg")
+    assert "<svg" in (root / "page.svg").read_text()
     operation("pages", merged, root / "bad.pdf", "0", success=False)
     assert not (root / "bad.pdf").exists()
 

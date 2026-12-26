@@ -351,14 +351,18 @@ impl Finder {
         }
         Ok(())
     }
-    fn geometry(&self, area: Rect) -> (std::rc::Rc<[Rect]>, Vec<(Pane, Rect)>) {
-        let rows = Layout::vertical([
+    fn rows(area: Rect) -> std::rc::Rc<[Rect]> {
+        Layout::vertical([
             Constraint::Length(2),
             Constraint::Min(0),
             Constraint::Length(3),
         ])
         .margin(1)
-        .split(area);
+        .split(area)
+    }
+
+    fn geometry(&self, area: Rect) -> (std::rc::Rc<[Rect]>, Vec<(Pane, Rect)>) {
+        let rows = Self::rows(area);
         let panes: Vec<_> = if self.wide || area.width < 64 {
             vec![Pane::Files]
         } else {
@@ -584,15 +588,37 @@ impl Component for Finder {
         if self.work.is_some() {
             return EventOutcome::Consumed;
         }
-        if self.tools.is_some() {
-            if let Event::Key(key) = event {
-                state.clear_message();
-                if let Err(error) = self.tools_key(&key.code) {
-                    state.set_message(error.to_string());
+        if let Some((_, actions, cursor)) = &mut self.tools {
+            let key = match event {
+                Event::Key(key) => key.code.clone(),
+                Event::Mouse(MouseCodeEvent::WheelUp { .. }) => Key::Up,
+                Event::Mouse(MouseCodeEvent::WheelDown { .. }) => Key::Down,
+                Event::Mouse(MouseCodeEvent::Press {
+                    button: MouseButton::Left,
+                    column,
+                    row,
+                }) => {
+                    let inner = Self::tool_area(Self::rows(state.dims)[1])
+                        .inner(ratatui::layout::Margin::new(1, 1));
+                    if !inner.contains(Position::new(*column, *row)) {
+                        return EventOutcome::Consumed;
+                    }
+                    let offset = cursor.saturating_add(1).saturating_sub(inner.height.into());
+                    let target = offset + usize::from(*row - inner.y);
+                    if target >= actions.len() {
+                        return EventOutcome::Consumed;
+                    }
+                    *cursor = target;
+                    Key::Enter
                 }
-                if self.work.is_some() {
-                    state.set_message("Working on the selected files…");
-                }
+                _ => return EventOutcome::Consumed,
+            };
+            state.clear_message();
+            if let Err(error) = self.tools_key(&key) {
+                state.set_message(error.to_string());
+            }
+            if self.work.is_some() {
+                state.set_message("Working on the selected files…");
             }
             return EventOutcome::Consumed;
         }

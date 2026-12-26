@@ -23,6 +23,7 @@ impl Action {
             Self::Each("gzip") => "Gzip each file".into(),
             Self::Each("gunzip") => "Decompress Gzip files".into(),
             Self::Each("text") => "Export PDF text".into(),
+            Self::Each("svg") => "Export first PDF pages as SVG".into(),
             Self::Each("info") => "Export PDF information".into(),
             Self::Each("split") => "Split PDFs into pages".into(),
             Self::Each(format) => format!("Export each as {}", format.to_ascii_uppercase()),
@@ -113,6 +114,9 @@ pub fn actions(paths: &[PathBuf]) -> Vec<Action> {
             Action::Each("info"),
             Action::Each("split"),
         ]);
+        if conversion::run("pdftocairo", &["-v".into()]).is_ok() {
+            result.push(Action::Each("svg"));
+        }
         if paths.len() == 1 {
             result.extend([Action::Configure("pages"), Action::Configure("merge")]);
         } else if paths.len() <= 32 {

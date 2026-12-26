@@ -53,6 +53,7 @@ pub fn default_output(source: &Path, action: &str) -> io::Result<String> {
         "split" => ".pages",
         "text" => ".txt",
         "info" => ".info.txt",
+        "svg" => ".svg",
         "zip" => ".zip",
         "tar" => ".tar.gz",
         "unpack" => ".unpacked",
@@ -242,6 +243,20 @@ pub fn execute(action: &str, source: &Path, target: &Path, argument: &str) -> io
             } else {
                 unite(pages.iter().map(|page| extracted[page].clone()), &output)?;
             }
+        }
+        "svg" => {
+            run(
+                "pdftocairo",
+                &[
+                    "-svg".into(),
+                    "-f".into(),
+                    "1".into(),
+                    "-l".into(),
+                    "1".into(),
+                    pdf(source)?.into_os_string(),
+                    output.as_os_str().into(),
+                ],
+            )?;
         }
         "text" => {
             run(
