@@ -85,11 +85,20 @@ choose it with the arrow keys and Enter. With no marks,
 the menu uses the focused item. **Enter** runs the chosen action or opens
 its options in the side panel. **Esc** clears marks from the browser.
 
-The menu offers actions supported by the whole selection. For example,
-selecting two PNGs and a PDF offers JPG export using the PDF's first page.
-Selecting ZIP and TAR.GZ archives offers **Extract all archives**. A group
-of mixed files can be archived together. Successful batch actions publish
-a new numbered `Finder exports` directory beside the source files.
+Copy, cut, duplicate, and Trash work on selections regardless of filename
+extension. Copy or cut from the menu or with **y** or **x**, then use **p** in the
+destination. Archive a selection in one ZIP, TAR, TAR.GZ, TAR.BZ2, or TAR.XZ, or
+compress each file separately using Gzip, Bzip2, or XZ.
+
+Format-specific actions depend on the installed backends and selected files.
+The menu lists actions shared by the whole selection first, then compatible
+subsets labeled with their size (for example, **2 of 3 · Convert to WebP**).
+An action with a count applies only to those files. Finder can convert mixed
+images and PDFs to JPG, extract supported archives together, or transcode
+videos to MP4, WebM, and MKV. With Pandoc installed, it can convert documents
+such as Markdown, HTML, RST, DOCX, and ODT to Markdown, HTML, RST, plain text,
+Org, or LaTeX. Successful exports go into a new numbered `Finder exports`
+directory beside the source files.
 
 | Action | Result |
 | --- | --- |
@@ -98,9 +107,9 @@ a new numbered `Finder exports` directory beside the source files.
 | `split` | Save each page as a separate PDF in a new folder. |
 | `svg` | Export the first PDF page as SVG, preserving vector graphics and embedded raster images. |
 | `text`, `info` | Export selectable PDF text or document information to a text file. |
-| `zip`, `tar` | Compress the selected file or folder into ZIP or TAR.GZ. |
+| `zip`, `tar`, `tar-raw`, `tar-xz`, `tar-bz2` | Create a ZIP, TAR.GZ, TAR, TAR.XZ, or TAR.BZ2 archive. |
 | `unpack`, `list` | Extract an archive into a new folder or save its file listing. |
-| `gzip`, `gunzip` | Compress or decompress a single file. |
+| `gzip`, `bzip2`, `xz`, `decompress` | Compress or decompress a single file. |
 | `mp3`, `wav`, `flac`, `opus`, `m4a` | Convert audio or extract the first audio track from a video. |
 | `csv`, `tsv`, `json` | Convert a CSV, TSV or JSON table. JSON uses an array of records with scalar values. |
 

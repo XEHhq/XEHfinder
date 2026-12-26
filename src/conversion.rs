@@ -7,7 +7,8 @@ use std::{
 };
 
 pub const RASTER: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "avif", "heic", "gif", "bmp", "tif", "tiff", "ico", "ppm",
+    "jpg", "png", "webp", "avif", "heic", "gif", "bmp", "tiff", "ico", "ppm", "jxl", "jp2", "tga",
+    "pcx", "dds", "pgm", "pbm", "qoi", "psd", "jpeg", "tif",
 ];
 
 pub struct Options<'a> {
@@ -27,7 +28,7 @@ pub fn extension(path: &Path) -> Option<String> {
     (RASTER.contains(&ext.as_str()) || ext == "pdf").then_some(ext)
 }
 
-fn coder(ext: &str) -> &str {
+pub(crate) fn coder(ext: &str) -> &str {
     match ext {
         "jpg" => "jpeg",
         "tif" => "tiff",

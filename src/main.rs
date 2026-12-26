@@ -20,6 +20,7 @@ use ratatui::{
     Frame,
 };
 use std::{
+    collections::VecDeque,
     ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
@@ -57,13 +58,13 @@ struct Finder {
     focus: Pane,
     filter: String,
     prompt: Option<(Prompt, Input)>,
-    clipboard: Option<(PathBuf, bool)>,
+    clipboard: Option<(VecDeque<PathBuf>, bool)>,
     history: Vec<PathBuf>,
     document: Option<document::Document>,
     converter: Option<conversion::Dialog>,
     wide: bool,
     marks: Vec<PathBuf>,
-    tools: Option<(Vec<PathBuf>, Vec<selection::Action>, usize)>,
+    tools: Option<(usize, Vec<selection::Choice>, usize)>,
     work: Option<std::thread::JoinHandle<io::Result<PathBuf>>>,
 }
 impl Finder {
@@ -168,14 +169,14 @@ impl Finder {
                 &files::child(&self.directory, value)?,
                 true,
             )?,
-            Prompt::Trash if value == "yes" => files::command(
-                "gio",
-                &[
-                    OsStr::new("trash"),
-                    OsStr::new("--"),
-                    self.selected()?.path.as_os_str(),
-                ],
-            )?,
+            Prompt::Trash if value == "yes" => {
+                let paths = self.selected_group()?;
+                let mut args = vec![OsStr::new("trash"), OsStr::new("--")];
+                args.extend(paths.iter().map(|path| path.as_os_str()));
+                let result = files::command("gio", &args);
+                self.refresh()?;
+                result?;
+            }
             Prompt::Trash => return Err(io::Error::other("Trash canceled.")),
         }
         self.refresh()
@@ -193,17 +194,21 @@ impl Finder {
                 .min(self.visible().len().saturating_sub(1));
         }
     }
-    fn open_tools(&mut self) -> io::Result<()> {
-        let paths = if self.marks.is_empty() {
-            vec![self.selected()?.path.clone()]
+    fn selected_group(&self) -> io::Result<Vec<PathBuf>> {
+        if self.marks.is_empty() {
+            Ok(vec![self.selected()?.path.clone()])
         } else {
-            self.marks.clone()
-        };
-        let actions = selection::actions(&paths);
+            Ok(self.marks.clone())
+        }
+    }
+
+    fn open_tools(&mut self) -> io::Result<()> {
+        let paths = self.selected_group()?;
+        let actions = selection::choices(&paths);
         if actions.is_empty() {
             return Err(io::Error::other("No file tools apply to this selection."));
         }
-        self.tools = Some((paths, actions, 0));
+        self.tools = Some((paths.len(), actions, 0));
         Ok(())
     }
 
@@ -217,33 +222,47 @@ impl Finder {
             .is_some_and(|first| first.is_dir() != path.is_dir())
         {
             return Err(io::Error::other("Select files or folders as one group."));
-        } else if path.is_file() || path.is_dir() {
+        } else if path.is_file() || path.is_dir() || path.is_symlink() {
             self.marks.push(path);
         }
         Ok(())
     }
 
-    fn tools_key(&mut self, key: &Key) -> io::Result<()> {
-        let (paths, actions, cursor) = self.tools.as_mut().expect("open tools menu");
+    fn tools_key(&mut self, key: &Key, state: &mut AppState) -> io::Result<()> {
+        let (_, actions, cursor) = self.tools.as_mut().expect("open tools menu");
         match key {
             Key::Up => *cursor = cursor.saturating_sub(1),
             Key::Down => *cursor = (*cursor + 1).min(actions.len() - 1),
+            Key::Home => *cursor = 0,
+            Key::End => *cursor = actions.len() - 1,
             Key::Esc => self.tools = None,
             Key::Enter => {
-                let action = actions[*cursor];
-                let paths = paths.clone();
+                let choice = &actions[*cursor];
+                let action = choice.action;
+                let paths = choice.paths.clone();
                 self.tools = None;
-                if let selection::Action::Configure(tool) = action {
-                    self.converter = Some(if tool == "convert" {
-                        conversion::Dialog::new(&paths[0])?
-                    } else {
-                        conversion::Dialog::file_tools_with_action(&paths[0], tool)
-                    });
-                } else {
-                    let directory = self.directory.clone();
-                    self.work = Some(std::thread::spawn(move || {
-                        selection::run(&directory, &paths, action)
-                    }));
+                match action {
+                    selection::Action::Copy | selection::Action::Cut => {
+                        self.clipboard = Some((
+                            paths.iter().cloned().collect(),
+                            action == selection::Action::Cut,
+                        ));
+                        state.set_message("Use p to paste in the destination.");
+                    }
+                    selection::Action::Trash => self.prompt(Prompt::Trash),
+                    selection::Action::Configure(tool) => {
+                        self.converter = Some(if tool == "convert" {
+                            conversion::Dialog::new(&paths[0])?
+                        } else {
+                            conversion::Dialog::file_tools_with_action(&paths[0], tool)
+                        });
+                    }
+                    _ => {
+                        let directory = self.directory.clone();
+                        self.work = Some(std::thread::spawn(move || {
+                            selection::run(&directory, &paths, action)
+                        }));
+                    }
                 }
             }
             _ => {}
@@ -318,22 +337,53 @@ impl Finder {
                 self.prompt(Prompt::Trash);
             }
             Key::Char('y' | 'x') => {
-                self.clipboard = Some((self.selected()?.path.clone(), *key == Key::Char('x')));
+                self.clipboard = Some((self.selected_group()?.into(), *key == Key::Char('x')));
                 state.set_message("Use p to paste in the destination.");
             }
             Key::Char('p') => {
-                let (source, cut) = self
+                let (sources, cut) = self
                     .clipboard
-                    .as_ref()
+                    .as_mut()
                     .ok_or_else(|| io::Error::other("The clipboard is empty."))?;
-                let name = source
-                    .file_name()
-                    .ok_or_else(|| io::Error::other("Missing source filename."))?;
-                files::transfer(source, &self.directory.join(name), *cut)?;
-                if *cut {
+                let targets = sources
+                    .iter()
+                    .map(|source| {
+                        let name = source
+                            .file_name()
+                            .ok_or_else(|| io::Error::other("Missing source filename."))?;
+                        let target = self.directory.join(name);
+                        match target.symlink_metadata() {
+                            Ok(_) => Err(io::Error::new(
+                                io::ErrorKind::AlreadyExists,
+                                format!(
+                                    "{} already exists.",
+                                    files::display(&name.to_string_lossy())
+                                ),
+                            )),
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(target),
+                            Err(error) => Err(error),
+                        }
+                    })
+                    .collect::<io::Result<Vec<_>>>()?;
+                let result = if *cut {
+                    targets.iter().try_for_each(|target| {
+                        let source = sources.front().expect("one source per target");
+                        files::transfer(source, target, true)?;
+                        sources.pop_front();
+                        Ok::<(), io::Error>(())
+                    })
+                } else {
+                    sources
+                        .iter()
+                        .zip(&targets)
+                        .try_for_each(|(source, target)| files::transfer(source, target, false))
+                };
+                if *cut && sources.is_empty() {
                     self.clipboard = None;
                 }
                 self.refresh()?;
+                result?;
+                state.set_message(format!("Pasted {} item(s).", targets.len()));
             }
             Key::Char('.') => {
                 self.config.show_hidden = !self.config.show_hidden;
@@ -542,10 +592,10 @@ impl Component for Finder {
                 "Enter Open · Space Mark · t Tools · c Convert · F11 Focus files · Tab Places · / Filter · g Go · n/N New · r Rename · y/x/p Copy/Cut/Paste · Del Trash · q Quit"
             } else { &state.message }).wrap(Wrap { trim: true }).style(style), rows[2]);
         }
-        if let Some((paths, actions, cursor)) = &self.tools {
+        if let Some((count, actions, cursor)) = &self.tools {
             let area = Self::tool_area(rows[1]);
             let panel = Block::default()
-                .title(format!(" File tools · {} selected ", paths.len()))
+                .title(format!(" File tools · {count} selected "))
                 .borders(Borders::ALL)
                 .style(style);
             let inner = panel.inner(area);
@@ -554,7 +604,7 @@ impl Component for Finder {
             self.draw_list(
                 frame,
                 inner,
-                actions.iter().map(|action| (action.label(), style)),
+                actions.iter().map(|action| (action.label(*count), style)),
                 *cursor,
                 true,
             );
@@ -614,7 +664,7 @@ impl Component for Finder {
                 _ => return EventOutcome::Consumed,
             };
             state.clear_message();
-            if let Err(error) = self.tools_key(&key) {
+            if let Err(error) = self.tools_key(&key, state) {
                 state.set_message(error.to_string());
             }
             if self.work.is_some() {

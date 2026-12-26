@@ -1,7 +1,9 @@
 """Archive and table operations for XEHfinder's private staging directory."""
+import bz2
 import csv
 import gzip
 import json
+import lzma
 import shutil
 import stat
 import sys
@@ -37,7 +39,8 @@ def create(action, sources, target):
             for path, name in archive_entries(sources):
                 archive.write(path, name)
     else:
-        with tarfile.open(target, "x:gz") as archive:
+        mode = {"tar": "x:gz", "tar-raw": "x", "tar-xz": "x:xz", "tar-bz2": "x:bz2"}[action]
+        with tarfile.open(target, mode) as archive:
             for path, name in archive_entries(sources):
                 archive.add(path, name, recursive=False)
 
@@ -118,13 +121,27 @@ def table(action, source, target):
             writer.writerows(rows)
 
 
-def gzip_file(action, source, target):
+COMPRESSORS = {
+    "gzip": gzip.open,
+    "bzip2": bz2.open,
+    "xz": lzma.open,
+}
+STREAM_SUFFIXES = {".gz": "gzip", ".bz2": "bzip2", ".xz": "xz"}
+
+
+def compress_file(action, source, target):
     if action == "gzip":
         with source.open("rb") as reader, target.open("xb") as destination:
             with gzip.GzipFile(filename="", mode="wb", fileobj=destination, mtime=0) as writer:
                 shutil.copyfileobj(reader, writer)
+    elif action in COMPRESSORS:
+        with source.open("rb") as reader, COMPRESSORS[action](target, "xb") as writer:
+            shutil.copyfileobj(reader, writer)
     else:
-        with gzip.open(source, "rb") as reader, target.open("xb") as writer:
+        compressor = STREAM_SUFFIXES.get(source.suffix.lower())
+        if compressor is None:
+            raise ValueError("Select a Gzip, Bzip2, or XZ file")
+        with COMPRESSORS[compressor](source, "rb") as reader, target.open("xb") as writer:
             total = 0
             for chunk in iter(lambda: reader.read(1024**2), b""):
                 total += len(chunk)
@@ -140,15 +157,15 @@ try:
         create(action.removeprefix("selection-"), sources, target)
         sys.exit(0)
     source, target = sys.argv[2:]
-    if action in ("zip", "tar"):
+    if action in ("zip", "tar", "tar-raw", "tar-xz", "tar-bz2"):
         create(action, [Path(source)], Path(target))
     elif action in ("unpack", "list"):
         handle_archive(action, Path(source), Path(target))
-    elif action in ("gzip", "gunzip"):
-        gzip_file(action, Path(source), Path(target))
+    elif action in (*COMPRESSORS, "gunzip", "decompress"):
+        compress_file(action, Path(source), Path(target))
     elif action in ("csv", "tsv", "json"):
         table(action, Path(source), Path(target))
     else:
         raise ValueError("Unknown file tool")
-except (OSError, EOFError, ValueError, RuntimeError, tarfile.TarError, zipfile.BadZipFile, csv.Error) as error:
+except (OSError, EOFError, ValueError, RuntimeError, lzma.LZMAError, tarfile.TarError, zipfile.BadZipFile, csv.Error) as error:
     sys.exit(str(error))

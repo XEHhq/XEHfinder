@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shutil
 import struct
 import subprocess
 import sys
@@ -98,7 +99,8 @@ with tempfile.TemporaryDirectory() as scratch:
                 assert (path / "folder/changed.txt").read_text() == "unicode é"
                 keys(b"\x1b", b"Files")
                 keys(b"t", b"File tools")
-                os.write(master, b"\r")
+                document_options = 5 if shutil.which("pandoc") else 0
+                os.write(master, b"\x1b[B" * document_options + b"\r")
                 deadline = time.monotonic() + 8
                 archive = path / "folder/Finder exports 1/selection.zip"
                 while not archive.is_file() and time.monotonic() < deadline:

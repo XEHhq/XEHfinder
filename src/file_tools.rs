@@ -8,12 +8,98 @@ use std::{
 
 const MAX_PAGES: usize = 250;
 
+pub const ARCHIVES: &[(&str, &str)] = &[
+    ("zip", "zip"),
+    ("tar", "tar.gz"),
+    ("tar-raw", "tar"),
+    ("tar-xz", "tar.xz"),
+    ("tar-bz2", "tar.bz2"),
+];
+pub const COMPRESSORS: &[(&str, &str)] = &[("gzip", "gz"), ("bzip2", "bz2"), ("xz", "xz")];
+
+pub fn file_extension(path: &Path) -> Option<String> {
+    Some(path.extension()?.to_str()?.to_ascii_lowercase())
+}
+
+pub fn is_archive(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    ARCHIVES
+        .iter()
+        .any(|(_, ext)| name.ends_with(&format!(".{ext}")))
+        || [".tgz", ".tbz", ".tbz2", ".txz"]
+            .iter()
+            .any(|ext| name.ends_with(ext))
+}
+
+pub fn is_compressed(path: &Path) -> bool {
+    file_extension(path).is_some_and(|ext| COMPRESSORS.iter().any(|(_, suffix)| *suffix == ext))
+        && !is_archive(path)
+}
+
+fn archive_extension(action: &str) -> Option<&'static str> {
+    ARCHIVES
+        .iter()
+        .find(|(kind, _)| *kind == action)
+        .map(|(_, ext)| *ext)
+}
+
+pub const DOC_OUTPUTS: &[&str] = &["md", "html", "rst", "txt", "org", "tex"];
+pub fn document_reader(path: &Path) -> Option<&'static str> {
+    match file_extension(path)?.as_str() {
+        "md" | "markdown" => Some("markdown"),
+        "html" | "htm" => Some("html"),
+        "rst" => Some("rst"),
+        "txt" => Some("markdown_strict-raw_html"),
+        "org" => Some("org"),
+        "tex" | "latex" => Some("latex"),
+        "docx" => Some("docx"),
+        "odt" => Some("odt"),
+        "epub" => Some("epub"),
+        "rtf" => Some("rtf"),
+        _ => None,
+    }
+}
+
+fn doc_writer(extension: &str) -> Option<&str> {
+    match extension {
+        "md" => Some("markdown"),
+        "txt" => Some("plain"),
+        "tex" => Some("latex"),
+        ext if DOC_OUTPUTS.contains(&ext) => Some(ext),
+        _ => None,
+    }
+}
+
+pub const VIDEO_OUTPUTS: &[&str] = &["mp4", "webm", "mkv"];
+pub const AUDIO_OUTPUTS: &[&str] = &["mp3", "wav", "flac", "opus", "m4a"];
+pub fn is_video(path: &Path) -> bool {
+    file_extension(path).is_some_and(|ext| {
+        [
+            "avi", "m4v", "mkv", "mov", "mp4", "webm", "mpeg", "mpg", "wmv", "flv", "3gp",
+        ]
+        .contains(&ext.as_str())
+    })
+}
+
+pub fn video_format(action: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match action {
+        "mp4" => Some(("mp4", "libx264", "aac")),
+        "mkv" => Some(("matroska", "libx264", "aac")),
+        "webm" => Some(("webm", "libvpx-vp9", "libopus")),
+        _ => None,
+    }
+}
+
 pub const MEDIA: &[&str] = &[
     "aac", "aif", "aiff", "avi", "flac", "m4a", "m4v", "mka", "mkv", "mov", "mp3", "mp4", "oga",
     "ogg", "opus", "wav", "webm", "wma",
 ];
 
-fn audio_format(action: &str) -> Option<(&'static str, &'static str)> {
+pub fn audio_format(action: &str) -> Option<(&'static str, &'static str)> {
     match action {
         "mp3" => Some(("mp3", "libmp3lame")),
         "wav" => Some(("wav", "pcm_s16le")),
@@ -25,27 +111,32 @@ fn audio_format(action: &str) -> Option<(&'static str, &'static str)> {
 }
 
 pub fn is_media(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| MEDIA.contains(&ext.to_ascii_lowercase().as_str()))
+    is_video(path) || file_extension(path).is_some_and(|ext| MEDIA.contains(&ext.as_str()))
 }
 
 pub fn default_output(source: &Path, action: &str) -> io::Result<String> {
     let stem = source.file_stem().unwrap_or_default().to_string_lossy();
-    if action == "gunzip" {
-        let name = source
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| failure("Enter an output name for this file."))?;
-        return name
-            .strip_suffix(".gz")
-            .filter(|name| !name.is_empty())
-            .map(|name| format!("{name}.decompressed"))
-            .ok_or_else(|| failure("Select a .gz file."));
+    if matches!(action, "gunzip" | "decompress") {
+        let ext = file_extension(source).unwrap_or_default();
+        if (action == "gunzip" && ext != "gz")
+            || !COMPRESSORS.iter().any(|(_, suffix)| *suffix == ext)
+        {
+            return Err(failure("Choose a supported compressed file."));
+        }
+        return Ok(format!("{stem}.decompressed"));
     }
-    if action == "gzip" {
+    if let Some((_, ext)) = COMPRESSORS.iter().find(|(kind, _)| *kind == action) {
         let name = source.file_name().unwrap_or_default().to_string_lossy();
-        return Ok(format!("{name}.gz"));
+        return Ok(format!("{name}.{ext}"));
+    }
+    if let Some(ext) = archive_extension(action) {
+        return Ok(format!("{stem}.{ext}"));
+    }
+    if let Some(ext) = action
+        .strip_prefix("doc-")
+        .filter(|ext| doc_writer(ext).is_some())
+    {
+        return Ok(format!("{stem}.{ext}"));
     }
     let suffix = match action {
         "merge" => ".merged.pdf",
@@ -54,8 +145,6 @@ pub fn default_output(source: &Path, action: &str) -> io::Result<String> {
         "text" => ".txt",
         "info" => ".info.txt",
         "svg" => ".svg",
-        "zip" => ".zip",
-        "tar" => ".tar.gz",
         "unpack" => ".unpacked",
         "list" => ".contents.txt",
         "csv" => ".csv",
@@ -66,6 +155,9 @@ pub fn default_output(source: &Path, action: &str) -> io::Result<String> {
         "wav" => ".wav",
         "opus" => ".opus",
         "m4a" => ".m4a",
+        "mp4" => ".mp4",
+        "webm" => ".webm",
+        "mkv" => ".mkv",
         _ => return Err(failure("Choose a file tool from the list.")),
     };
     let mut name = format!("{stem}{suffix}");
@@ -274,6 +366,61 @@ pub fn execute(action: &str, source: &Path, target: &Path, argument: &str) -> io
                 run("pdfinfo", &[pdf(source)?.into_os_string()])?.stdout,
             )?;
         }
+        action if action.starts_with("doc-") => {
+            let reader =
+                document_reader(source).ok_or_else(|| failure("Choose a supported document."))?;
+            let writer =
+                doc_writer(&action[4..]).ok_or_else(|| failure("Choose a supported output."))?;
+            run(
+                "pandoc",
+                &[
+                    "--sandbox".into(),
+                    "--standalone".into(),
+                    "--from".into(),
+                    reader.into(),
+                    "--to".into(),
+                    writer.into(),
+                    "--output".into(),
+                    output.as_os_str().into(),
+                    regular(source)?.into_os_string(),
+                ],
+            )?;
+        }
+        action if video_format(action).is_some() => {
+            let (container, video, audio) = video_format(action).expect("matched video format");
+            if !is_video(source) {
+                return Err(failure("Choose a supported video file."));
+            }
+            run(
+                "ffmpeg",
+                &[
+                    "-nostdin".into(),
+                    "-v".into(),
+                    "error".into(),
+                    "-protocol_whitelist".into(),
+                    "file".into(),
+                    "-i".into(),
+                    regular(source)?.into_os_string(),
+                    "-map".into(),
+                    "0:V:0".into(),
+                    "-map".into(),
+                    "0:a:0?".into(),
+                    "-map_metadata".into(),
+                    "-1".into(),
+                    "-c:v".into(),
+                    video.into(),
+                    "-pix_fmt".into(),
+                    "yuv420p".into(),
+                    "-vf".into(),
+                    "pad=ceil(iw/2)*2:ceil(ih/2)*2".into(),
+                    "-c:a".into(),
+                    audio.into(),
+                    "-f".into(),
+                    container.into(),
+                    output.as_os_str().into(),
+                ],
+            )?;
+        }
         action if audio_format(action).is_some() => {
             let (format, codec) = audio_format(action).expect("matched audio format");
             let source = regular(source)?;
@@ -320,7 +467,7 @@ pub fn execute(action: &str, source: &Path, target: &Path, argument: &str) -> io
             run("ffmpeg", &args)?;
         }
         _ => {
-            let source = if matches!(action, "zip" | "tar") {
+            let source = if archive_extension(action).is_some() {
                 source.canonicalize()?
             } else {
                 regular(source)?
