@@ -15,6 +15,7 @@ import sys
 import tempfile
 import termios
 import time
+import zipfile
 
 
 def wait_for(predicate):
@@ -65,6 +66,16 @@ def interact(binary, directory, env, remote, local, runtime):
         send(b"remote text\x13")
         wait_for(lambda: note.read_text() == "remote text")
         send(b"\x1b", b"Files")
+        send(b"t", b"File tools")
+        document_options = 5 if shutil.which("pandoc") else 0
+        send(b"\x1b[B" * document_options + b"\r")
+        archive = remote / "project/Finder exports 1/selection.zip"
+        wait_for(archive.is_file)
+        screen(b"Finder exports")
+        with zipfile.ZipFile(archive) as exported:
+            assert exported.read("note.txt") == b"remote text"
+        send(b"/", b"Filter")
+        send(b"note.txt\r")
         send(b"y\t\rp")
         wait_for(lambda: (local / "note.txt").is_file())
         assert (local / "note.txt").read_text() == "remote text"
@@ -74,6 +85,14 @@ def interact(binary, directory, env, remote, local, runtime):
         send(b"/", b"Filter")
         send(b"upload.txt\r\x1b[3~yes\r")
         wait_for(lambda: not (remote / "upload.txt").exists())
+        send(b"/", b"Filter")
+        send(b"photo.png\rc", b"Dimensions")
+        send(b"\x13")
+        picture = remote / "photo.converted.webp"
+        wait_for(picture.is_file)
+        assert picture.read_bytes()[8:12] == b"WEBP"
+        screen(b"converted.webp")
+        send(b"\x1b", b"Files")
         send(b"S")
         wait_for(lambda: not list(runtime.iterdir()))
         send(b"q")
@@ -103,6 +122,8 @@ def main(binary):
         runtime.chmod(0o700)
         (config / "config.toml").write_text(f'bookmarks = ["{local}"]\n')
         (local / "upload.txt").write_text("upload fixture")
+        convert = [shutil.which("magick") or "convert"]
+        subprocess.run([*convert, "-size", "8x6", "xc:blue", remote / "photo.png"], check=True)
         for role in ("host", "client"):
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", root / role], check=True)
         public = (root / "host.pub").read_text().split()
@@ -156,7 +177,7 @@ IdentityFile {root / 'client'}
                     print("Verified OpenSSH authentication and cleanup after FUSE mount denial")
                 else:
                     interact(binary, local, env, remote, local, runtime)
-                    print("Verified SSH browsing, editing, upload, download, removal, and disconnect")
+                    print("Verified SSH browsing, editing, archiving, conversion, transfers, removal, and disconnect")
             finally:
                 if server.poll() is None:
                     server.terminate()
