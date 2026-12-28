@@ -38,6 +38,8 @@ enum Prompt {
     Rename,
     Trash,
     Connect,
+    SaveConnection,
+    ForgetConnection,
     RemoteDelete,
 }
 impl Prompt {
@@ -50,6 +52,8 @@ impl Prompt {
             Self::Rename => "Rename",
             Self::Trash => "Move to trash? Type yes",
             Self::Connect => "SSH host [remote directory]",
+            Self::SaveConnection => "Save SSH connection: host [remote directory]",
+            Self::ForgetConnection => "Remove saved SSH connection? Type yes",
             Self::RemoteDelete => "Delete on the SSH server permanently? Type yes",
         }
     }
@@ -73,12 +77,14 @@ struct Finder {
     tools: Option<(usize, Vec<selection::Choice>, usize)>,
     work: Option<std::thread::JoinHandle<io::Result<PathBuf>>>,
     remote: Option<ssh::Location>,
+    saved: Vec<ssh::Target>,
     connect: Sender<ssh::Target>,
 }
 impl Finder {
     fn new(
         path: PathBuf,
         remote: Option<ssh::Location>,
+        saved: Vec<ssh::Target>,
         connect: Sender<ssh::Target>,
     ) -> io::Result<Self> {
         let directory = path.canonicalize()?;
@@ -104,6 +110,7 @@ impl Finder {
             tools: None,
             work: None,
             remote,
+            saved,
             connect,
         })
     }
@@ -165,15 +172,43 @@ impl Finder {
         });
     }
 
-    fn activate(&mut self) -> io::Result<()> {
+    fn place_count(&self) -> usize {
+        self.config.bookmarks.len() + self.saved.len() + 1
+    }
+
+    fn selected_connection(&self) -> Option<&ssh::Target> {
+        self.place
+            .checked_sub(self.config.bookmarks.len())
+            .and_then(|index| self.saved.get(index))
+    }
+
+    fn request_connection(&self, target: ssh::Target, state: &mut AppState) -> io::Result<()> {
+        self.connect.send(target).map_err(io::Error::other)?;
+        state.running = false;
+        Ok(())
+    }
+
+    fn save_connection_prompt(&mut self) {
+        let initial = self
+            .remote_here()
+            .and_then(|remote| remote.target(&self.directory));
+        self.prompt(Prompt::SaveConnection);
+        if let Some(((_, input), target)) = self.prompt.as_mut().zip(initial) {
+            input.value = target.input();
+            input.cursor = input.value.len();
+        }
+    }
+
+    fn activate(&mut self, state: &mut AppState) -> io::Result<()> {
         if self.focus == Pane::Places {
-            let target = self
-                .config
-                .bookmarks
-                .get(self.place)
-                .cloned()
-                .ok_or_else(|| io::Error::other("No bookmark selected."))?;
-            return self.navigate(&target);
+            if let Some(path) = self.config.bookmarks.get(self.place).cloned() {
+                return self.navigate(&path);
+            }
+            if let Some(target) = self.selected_connection().cloned() {
+                return self.request_connection(target, state);
+            }
+            self.save_connection_prompt();
+            return Ok(());
         }
         let entry = self.selected()?;
         let path = entry.path.clone();
@@ -250,12 +285,33 @@ impl Finder {
             }
             Prompt::RemoteDelete => return Err(io::Error::other("Deletion canceled.")),
             Prompt::Connect => {
-                self.connect
-                    .send(ssh::Target::parse(value)?)
-                    .map_err(io::Error::other)?;
-                state.running = false;
+                return self.request_connection(ssh::Target::parse(value)?, state);
+            }
+            Prompt::SaveConnection => {
+                let target = ssh::Target::parse(value)?;
+                self.saved = ssh::update_saved(&target, true)?;
+                if let Some(index) = self.saved.iter().position(|entry| *entry == target) {
+                    self.place = self.config.bookmarks.len() + index;
+                    if state.dims.width >= 64
+                        && !self.wide
+                        && self.config.panes.contains(&Pane::Places)
+                    {
+                        self.focus = Pane::Places;
+                    }
+                }
+                state.set_message("SSH connection saved in Places.");
                 return Ok(());
             }
+            Prompt::ForgetConnection if value == "yes" => {
+                let target = self
+                    .selected_connection()
+                    .ok_or_else(|| io::Error::other("Select a saved SSH connection."))?;
+                self.saved = ssh::update_saved(target, false)?;
+                self.place = self.place.min(self.place_count() - 1);
+                state.set_message("Saved SSH connection removed.");
+                return Ok(());
+            }
+            Prompt::ForgetConnection => return Ok(()),
         }
         self.refresh()
     }
@@ -264,7 +320,7 @@ impl Finder {
             self.place = self
                 .place
                 .saturating_add_signed(delta)
-                .min(self.config.bookmarks.len().saturating_sub(1));
+                .min(self.place_count() - 1);
         } else {
             self.selected = self
                 .selected
@@ -374,6 +430,7 @@ impl Finder {
                     self.prompt(Prompt::Connect);
                 }
             }
+            Key::Char('a') => self.save_connection_prompt(),
             Key::Esc => {
                 self.marks.clear();
                 self.filter.clear();
@@ -387,7 +444,7 @@ impl Finder {
             Key::Down => self.step(1),
             Key::PageUp => self.step(-10),
             Key::PageDown => self.step(10),
-            Key::Enter => self.activate()?,
+            Key::Enter => self.activate(state)?,
             Key::Backspace => {
                 if self
                     .remote_here()
@@ -434,8 +491,14 @@ impl Finder {
                 self.prompt(Prompt::Rename);
             }
             Key::Delete => {
-                self.selected()?;
-                self.delete_prompt();
+                if self.focus == Pane::Places {
+                    if self.selected_connection().is_some() {
+                        self.prompt(Prompt::ForgetConnection);
+                    }
+                } else {
+                    self.selected()?;
+                    self.delete_prompt();
+                }
             }
             Key::Char('y' | 'x') => {
                 self.clipboard = Some((self.selected_group()?.into(), *key == Key::Char('x')));
@@ -512,6 +575,7 @@ impl Finder {
             Key::F(5) => self.refresh()?,
             Key::Char('R') => {
                 let config = Config::load()?;
+                self.saved = ssh::saved_connections()?;
                 self.palette = Palette::load(&config);
                 self.config = config;
                 self.place = 0;
@@ -626,20 +690,27 @@ impl Component for Finder {
                 Pane::Places => self.draw_list(
                     frame,
                     inner,
-                    self.config.bookmarks.iter().map(|path| {
-                        (
-                            format!(
-                                " › {}",
-                                files::display(
-                                    &path
-                                        .file_name()
-                                        .unwrap_or(path.as_os_str())
-                                        .to_string_lossy()
-                                )
-                            ),
-                            style.fg(p.folder),
-                        )
-                    }),
+                    self.config
+                        .bookmarks
+                        .iter()
+                        .map(|path| {
+                            (
+                                format!(
+                                    " › {}",
+                                    files::display(
+                                        &path
+                                            .file_name()
+                                            .unwrap_or(path.as_os_str())
+                                            .to_string_lossy()
+                                    )
+                                ),
+                                style.fg(p.folder),
+                            )
+                        })
+                        .chain(self.saved.iter().map(|target| {
+                            (format!(" › {}", target.sidebar_label()), style.fg(p.accent))
+                        }))
+                        .chain(std::iter::once((" + Save SSH".into(), style.fg(p.accent)))),
                     self.place,
                     self.focus == pane,
                 ),
@@ -679,25 +750,30 @@ impl Component for Finder {
                     self.focus == pane,
                 ),
                 Pane::Details => {
-                    let detail = self
-                        .selected()
-                        .ok()
-                        .map(|entry| {
-                            let size = if entry.folder {
-                                "Folder".into()
-                            } else {
-                                entry
-                                    .size
-                                    .map(|size| format!("{size} bytes"))
-                                    .unwrap_or_else(|| "Unavailable".into())
-                            };
-                            format!(
-                                "{}\n\n{size}\n\n{}",
-                                entry.name,
-                                self.display_path(&entry.path)
-                            )
-                        })
-                        .unwrap_or_default();
+                    let detail = if let (Pane::Places, Some(target)) =
+                        (self.focus, self.selected_connection())
+                    {
+                        format!("{}\n\nEnter Connect\nDel Remove saved", target.input())
+                    } else {
+                        self.selected()
+                            .ok()
+                            .map(|entry| {
+                                let size = if entry.folder {
+                                    "Folder".into()
+                                } else {
+                                    entry
+                                        .size
+                                        .map(|size| format!("{size} bytes"))
+                                        .unwrap_or_else(|| "Unavailable".into())
+                                };
+                                format!(
+                                    "{}\n\n{size}\n\n{}",
+                                    entry.name,
+                                    self.display_path(&entry.path)
+                                )
+                            })
+                            .unwrap_or_default()
+                    };
                     frame.render_widget(
                         Paragraph::new(detail)
                             .style(style)
@@ -712,9 +788,9 @@ impl Component for Finder {
         } else {
             frame.render_widget(Paragraph::new(if state.message.is_empty() {
                 if self.remote.is_some() {
-                    "Enter Open · t Tools · / Filter · g Go · n/N New · r Rename · y/x/p Copy/Cut/Paste · Del Delete on server · s SSH root · S Disconnect · F5 Refresh"
+                    "Enter Open · t Tools · / Filter · y/x/p Copy/Cut/Paste · s SSH root · a Save SSH · S Disconnect · F5 Refresh"
                 } else {
-                    "Enter Open · Space Mark · t Tools · Tab Places · / Filter · g Go · n/N New · r Rename · y/x/p Copy/Cut/Paste · Del Trash · s Connect SSH · F5 Refresh · q Quit"
+                    "Enter Open · Space Mark · t Tools · Tab Places · / Filter · y/x/p Copy/Cut/Paste · s Connect SSH · a Save SSH · F5 Refresh · q Quit"
                 }
             } else { &state.message }).wrap(Wrap { trim: true }).style(style), rows[2]);
         }
@@ -751,6 +827,15 @@ impl Component for Finder {
         }
     }
     fn after_render(&mut self, _: Rect, state: &mut AppState) {
+        if state.remove_shared("refresh-ssh-sidebar").is_some() {
+            match ssh::saved_connections() {
+                Ok(saved) => {
+                    self.saved = saved;
+                    self.place = self.place.min(self.place_count() - 1);
+                }
+                Err(error) => state.set_message(error.to_string()),
+            }
+        }
         if self.work.as_ref().is_some_and(|job| job.is_finished()) {
             if let Some(job) = self.work.take() {
                 let message = match job.join() {
@@ -863,8 +948,9 @@ impl Component for Finder {
                     for (pane, area) in self.geometry(state.dims).1 {
                         let inner = area.inner(ratatui::layout::Margin::new(1, 1));
                         if inner.contains(point) && pane != Pane::Details {
+                            let place_count = self.place_count();
                             let (index, count) = if pane == Pane::Places {
-                                (&mut self.place, self.config.bookmarks.len())
+                                (&mut self.place, place_count)
                             } else {
                                 let count = self.visible().len();
                                 (&mut self.selected, count)
@@ -875,6 +961,15 @@ impl Component for Finder {
                             if target < count {
                                 self.focus = pane;
                                 *index = target;
+                                if *button == MouseButton::Left
+                                    && pane == Pane::Places
+                                    && target >= self.config.bookmarks.len()
+                                {
+                                    if let Err(error) = self.activate(state) {
+                                        state.set_message(error.to_string());
+                                    }
+                                    return EventOutcome::Consumed;
+                                }
                                 if *button == MouseButton::Right && pane == Pane::Files {
                                     return match self.open_tools() {
                                         Ok(()) => EventOutcome::Consumed,
@@ -898,27 +993,45 @@ impl Component for Finder {
         EventOutcome::Consumed
     }
 }
-fn browse(directory: PathBuf, remote: Option<ssh::Location>) -> io::Result<()> {
+fn browse(directory: PathBuf, remote: Option<ssh::Location>) -> io::Result<Option<ssh::Target>> {
     let mut app = App::new()?;
     let (connect, request) = mpsc::channel();
-    app.add_component(Box::new(Finder::new(directory, remote, connect)?));
+    let saved = match ssh::saved_connections() {
+        Ok(saved) => saved,
+        Err(error) => {
+            app.state
+                .set_message(format!("Could not load saved SSH connections: {error}"));
+            Vec::new()
+        }
+    };
+    let in_ssh = remote.is_some();
+    app.add_component(Box::new(Finder::new(directory, remote, saved, connect)?));
     loop {
         app.run()?;
         let Ok(target) = request.try_recv() else {
-            return Ok(());
+            return Ok(None);
         };
+        if in_ssh {
+            return Ok(Some(target));
+        }
         let message = match browse_ssh(target) {
             Ok(()) => "SSH session disconnected.".into(),
             Err(error) => files::display(&error.to_string()),
         };
         app.renderer = quickshelf::renderer::Renderer::new()?;
+        app.state.set_shared("refresh-ssh-sidebar", true.into());
         app.state.set_message(message);
     }
 }
 
-fn browse_ssh(target: ssh::Target) -> io::Result<()> {
-    let mount = ssh::Mount::connect(target)?;
-    browse(mount.location.root.clone(), Some(mount.location.clone()))
+fn browse_ssh(mut target: ssh::Target) -> io::Result<()> {
+    loop {
+        let mount = ssh::Mount::connect(target)?;
+        let Some(next) = browse(mount.location.root.clone(), Some(mount.location.clone()))? else {
+            return Ok(());
+        };
+        target = next;
+    }
 }
 
 fn main() -> io::Result<()> {
@@ -1060,5 +1173,5 @@ fn main() -> io::Result<()> {
         .first()
         .map(PathBuf::from)
         .map_or_else(std::env::current_dir, Ok)?;
-    browse(directory, None)
+    browse(directory, None).map(|_| ())
 }

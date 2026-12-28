@@ -1,4 +1,5 @@
 """Exercise SSHFS against a temporary OpenSSH server with public-key auth."""
+from contextlib import contextmanager
 import fcntl
 import getpass
 import os
@@ -15,6 +16,7 @@ import sys
 import tempfile
 import termios
 import time
+import tomllib
 import zipfile
 
 
@@ -26,7 +28,8 @@ def wait_for(predicate):
     raise AssertionError("Timed out waiting for the SSH fixture")
 
 
-def interact(binary, directory, env, remote, local, runtime):
+@contextmanager
+def terminal(binary, directory, env, runtime):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 110, 0, 0))
     process = subprocess.Popen([binary, directory], env=env, stdin=slave, stdout=slave, stderr=slave)
@@ -47,9 +50,37 @@ def interact(binary, directory, env, remote, local, runtime):
             screen(marker)
 
     try:
+        yield screen, send, process
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        os.close(master)
+        for mount in runtime.glob("xehfinder-ssh-*"):
+            subprocess.run(["fusermount3", "-uz", mount], check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def saved(env):
+    path = Path(env["XDG_CONFIG_HOME"]) / "xehfinder/ssh-connections.toml"
+    return tomllib.loads(path.read_text())["connections"] if path.is_file() else []
+
+
+def save_connection(binary, env, remote, local, runtime):
+    with terminal(binary, local, env, runtime) as (screen, send, process):
         screen(b"XEHfinder")
-        send(b"s", b"SSH host")
-        send(f"finder-test {remote}\r".encode(), b"SSH finder-test:")
+        send(b"a", b"Save SSH connection:")
+        send(f"finder-test {remote}\r".encode())
+        wait_for(lambda: saved(env) == [{"host": "finder-test", "directory": str(remote)}])
+        send(b"q")
+        assert process.wait(timeout=8) == 0
+
+
+def interact(binary, env, remote, local, runtime):
+    with terminal(binary, local, env, runtime) as (screen, send, process):
+        screen(b"SSH server")
+        send(b"\t\x1b[B\r", b"Connecting over SSH [ ===")
+        screen(b"SSH finder-test:")
         send(b"n", b"New folder")
         send(b"project\r")
         wait_for((remote / "project").is_dir)
@@ -97,16 +128,10 @@ def interact(binary, directory, env, remote, local, runtime):
         time.sleep(.25)
         send(b"S")
         wait_for(lambda: not list(runtime.iterdir()))
+        send(b"\x1b[3~yes\r")
+        wait_for(lambda: not saved(env))
         send(b"q")
         assert process.wait(timeout=8) == 0
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait()
-        os.close(master)
-        for mount in runtime.glob("xehfinder-ssh-*"):
-            subprocess.run(["fusermount3", "-uz", mount], check=False,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def main(binary):
@@ -159,7 +184,7 @@ IdentitiesOnly yes
 IdentityFile {root / 'client'}
 """)
         wrapper = tools / "sshfs"
-        wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(sshfs)} -F {shlex.quote(str(client_config))} "$@"\n')
+        wrapper.write_text(f'#!/bin/sh\nsleep .4\nexec {shlex.quote(sshfs)} -F {shlex.quote(str(client_config))} "$@"\n')
         wrapper.chmod(0o755)
         env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", HOME=str(home),
                    XDG_CONFIG_HOME=str(home / ".config"), XDG_RUNTIME_DIR=str(runtime),
@@ -170,16 +195,26 @@ IdentityFile {root / 'client'}
                 wait_for(lambda: (root / "server.pid").exists() or server.poll() is not None)
                 assert server.poll() is None, (root / "sshd.log").read_text()
                 subprocess.run(["ssh", "-F", client_config, "finder-test", "true"], check=True)
+                save_connection(binary, env, remote, local, runtime)
                 if os.getenv("XEHFINDER_TEST_SSH_CONNECT_ONLY"):
                     result = subprocess.run(
                         [binary, "--ssh", "finder-test", remote], env=env, capture_output=True,
                     )
                     assert result.returncode and b"mount failed: Operation not permitted" in result.stderr, result.stderr
+                    assert b"contain_symlinks" not in result.stderr, result.stderr
                     assert not list(runtime.iterdir()), list(runtime.iterdir())
-                    print("Verified OpenSSH authentication and cleanup after FUSE mount denial")
+                    with terminal(binary, local, env, runtime) as (screen, send, process):
+                        screen(b"SSH server")
+                        send(b"\t\x1b[B\r", b"Connecting over SSH [ ===")
+                        screen(b"SSH connection failed")
+                        send(b"\x1b[3~yes\r")
+                        wait_for(lambda: not saved(env))
+                        send(b"q")
+                        assert process.wait(timeout=8) == 0
+                    print("Verified saved SSH connections, connection progress, and cleanup after FUSE mount denial")
                 else:
-                    interact(binary, local, env, remote, local, runtime)
-                    print("Verified SSH browsing, editing, archiving, conversion, transfers, removal, and disconnect")
+                    interact(binary, env, remote, local, runtime)
+                    print("Verified saved SSH reconnect, progress, browsing, editing, conversion, transfers, and removal")
             finally:
                 if server.poll() is None:
                     server.terminate()

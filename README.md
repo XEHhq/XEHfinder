@@ -143,6 +143,14 @@ xehfinder --ssh user@vps
 xehfinder --ssh my-vps '/var/www/My Site'
 ```
 
+Press **a** or choose **+ Save SSH** in Places to save the host and directory.
+While connected, the form starts with the current remote location. Click a
+saved connection, or highlight it and press **Enter**, to connect again.
+Press **Delete** on a saved connection to remove it from Places after confirmation.
+Finder stores the host and directory in `~/.config/xehfinder/ssh-connections.toml`.
+OpenSSH continues to handle credentials, and Finder shows an animated bar
+while the connection is being established.
+
 The SSH session starts at the server root by default. Within a mounted
 directory, **g** treats paths starting with `/` as relative to the root of
 that mount. Browse, open, edit, rename, or create files with the usual controls.
@@ -154,3 +162,6 @@ or **S** to disconnect.
 
 **Delete** on the VPS requires typing `yes` and removes the selected entries
 permanently. Local files use the desktop Trash.
+
+SSHFS keeps its symlink containment behavior. Use relative links whose
+targets stay within the mounted directory.
