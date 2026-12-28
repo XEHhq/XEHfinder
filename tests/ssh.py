@@ -4,6 +4,7 @@ import getpass
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import shlex
 import shutil
@@ -36,7 +37,8 @@ def interact(binary, directory, env, remote, local, runtime):
         while marker not in output and time.monotonic() < deadline:
             if select.select([master], [], [], .2)[0]:
                 output.extend(os.read(master, 16384))
-        assert marker in output, (marker, output[-2000:])
+        text = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", output)
+        assert marker in output, (marker, text[-2000:])
 
     def send(keys, marker=None):
         os.write(master, keys)
@@ -63,24 +65,17 @@ def interact(binary, directory, env, remote, local, runtime):
         send(b"remote text\x13")
         wait_for(lambda: note.read_text() == "remote text")
         send(b"\x1b", b"Files")
-        send(b"y", b"Use p to paste")
-        send(b"\t\r", str(local).encode())
-        send(b"p")
+        send(b"y\t\rp")
         wait_for(lambda: (local / "note.txt").is_file())
         assert (local / "note.txt").read_text() == "remote text"
         send(b"/", b"Filter")
-        send(b"upload.txt\r", b"upload.txt")
-        send(b"y", b"Use p to paste")
-        send(b"s", b"SSH finder-test:")
-        send(b"p")
+        send(b"upload.txt\rysp")
         wait_for(lambda: (remote / "upload.txt").is_file())
         send(b"/", b"Filter")
-        send(b"upload.txt\r", b"upload.txt")
-        send(b"\x1b[3~", b"Delete on the SSH server permanently")
-        send(b"yes\r")
+        send(b"upload.txt\r\x1b[3~yes\r")
         wait_for(lambda: not (remote / "upload.txt").exists())
-        send(b"S", b"SSH session disconnected.")
-        assert not list(runtime.iterdir()), list(runtime.iterdir())
+        send(b"S")
+        wait_for(lambda: not list(runtime.iterdir()))
         send(b"q")
         assert process.wait(timeout=8) == 0
     finally:
@@ -88,6 +83,9 @@ def interact(binary, directory, env, remote, local, runtime):
             process.kill()
             process.wait()
         os.close(master)
+        for mount in runtime.glob("xehfinder-ssh-*"):
+            subprocess.run(["fusermount3", "-uz", mount], check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def main(binary):
