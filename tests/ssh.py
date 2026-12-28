@@ -92,7 +92,9 @@ def interact(binary, directory, env, remote, local, runtime):
         wait_for(picture.is_file)
         assert picture.read_bytes()[8:12] == b"WEBP"
         screen(b"converted.webp")
-        send(b"\x1b", b"Files")
+        send(b"\x1b")
+        # Give the PTY time to distinguish Escape from an Alt+S chord.
+        time.sleep(.25)
         send(b"S")
         wait_for(lambda: not list(runtime.iterdir()))
         send(b"q")
