@@ -534,7 +534,12 @@ Tables: csv, tsv, json"
             state.set_message(match job.join() {
                 Ok(Ok(path)) => format!(
                     "Saved {} ({} bytes)",
-                    crate::files::display(&path.to_string_lossy()),
+                    crate::files::display(
+                        &path
+                            .file_name()
+                            .unwrap_or(path.as_os_str())
+                            .to_string_lossy()
+                    ),
                     fs::metadata(&path).map_or(0, |metadata| metadata.len())
                 ),
                 Ok(Err(error)) => error.to_string(),

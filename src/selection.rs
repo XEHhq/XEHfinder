@@ -150,7 +150,7 @@ impl Choice {
     }
 }
 
-pub fn choices(paths: &[PathBuf]) -> Vec<Choice> {
+pub fn choices(paths: &[PathBuf], remote: bool) -> Vec<Choice> {
     let full_selection = Arc::<[PathBuf]>::from(paths);
     let backends = Backends::default();
     let mut choices: Vec<_> = actions(paths, &backends)
@@ -160,6 +160,12 @@ pub fn choices(paths: &[PathBuf]) -> Vec<Choice> {
             paths: full_selection.clone(),
         })
         .collect();
+    if remote && !paths.is_empty() && !choices.iter().any(|choice| choice.action == Action::Trash) {
+        choices.push(Choice {
+            action: Action::Trash,
+            paths: full_selection,
+        });
+    }
     let families: [&dyn Fn(&Path) -> bool; 8] = [
         &|path| backends.can_read_image(path),
         &is_pdf,
@@ -401,6 +407,22 @@ pub fn run(directory: &Path, paths: &[PathBuf], action: Action) -> io::Result<Pa
         match renameat_with(CWD, &contents, CWD, &output, RenameFlags::NOREPLACE) {
             Ok(()) => return Ok(output),
             Err(rustix::io::Errno::EXIST) => continue,
+            // Some SFTP servers only support ordinary rename. Reserve the name
+            // first so an existing export is never selected for replacement.
+            Err(
+                rustix::io::Errno::INVAL | rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NOSYS,
+            ) => {
+                match std::fs::create_dir(&output) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(error),
+                }
+                if let Err(error) = std::fs::rename(&contents, &output) {
+                    let _ = std::fs::remove_dir(&output);
+                    return Err(error);
+                }
+                return Ok(output);
+            }
             Err(error) => return Err(error.into()),
         }
     }

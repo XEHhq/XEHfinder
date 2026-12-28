@@ -127,3 +127,30 @@ xehfinder --file-tool zip Documents documents.zip
 xehfinder --file-tool json table.csv table.json
 xehfinder --file-tool mp3 clip.mp4 audio.mp3 128
 ```
+
+## SSH file browsing
+
+Install `sshfs` on your Linux desktop. The VPS needs OpenSSH's SFTP
+subsystem. XEHfinder uses your existing OpenSSH configuration, agent, keys,
+and known hosts. For a custom port, jump host, or identity, use a host alias
+from `~/.ssh/config`.
+
+Press **s** and enter an SSH host, optionally followed by a remote directory.
+You can also connect directly from the terminal.
+
+```sh
+xehfinder --ssh user@vps
+xehfinder --ssh my-vps '/var/www/My Site'
+```
+
+The SSH session starts at the server root by default. Within a mounted
+directory, **g** treats paths starting with `/` as relative to the root of
+that mount. Browse, open, edit, rename, or create files with the usual controls.
+File tools run using locally installed tools and save their results on the VPS
+when the current directory is remote. Select a local bookmark to switch between
+local and remote directories, then use **y**, **x**, and **p** to copy or move
+files. Press **s** again to go to the root of the SSH mount, **F5** to refresh,
+or **S** to disconnect.
+
+**Delete** on the VPS requires typing `yes` and removes the selected entries
+permanently. Local files use the desktop Trash.

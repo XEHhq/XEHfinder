@@ -537,7 +537,7 @@ checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
 [[package]]
 name = "quickshelf"
 version = "0.2.0"
-source = "git+https://github.com/XEHhq/quickShelf.git?rev=270e9af60b418c18c541f1e5729185c92ae8e8f9#270e9af60b418c18c541f1e5729185c92ae8e8f9"
+source = "git+https://github.com/XEHhq/quickShelf.git?rev=2fee8a66cc3a3a34b923b7f2d95c9993ad765db2#2fee8a66cc3a3a34b923b7f2d95c9993ad765db2"
 dependencies = [
  "base64",
  "crossterm",

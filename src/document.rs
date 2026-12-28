@@ -44,6 +44,7 @@ struct ImagePreview {
 }
 
 pub struct Document {
+    pub location: Option<String>,
     path: PathBuf,
     content: Content,
     discard: bool,
@@ -55,6 +56,7 @@ impl Document {
         let path = path.canonicalize()?;
         if !path.is_file() {
             return Ok(Self {
+                location: None,
                 path,
                 content: Content::Unsupported,
                 discard: false,
@@ -114,6 +116,7 @@ impl Document {
             }
         };
         Ok(Self {
+            location: None,
             path,
             content,
             discard: false,
@@ -238,7 +241,9 @@ impl Document {
         frame.render_widget(
             Paragraph::new(format!(
                 " {}{} ",
-                files::display(&self.path.to_string_lossy()),
+                self.location
+                    .clone()
+                    .unwrap_or_else(|| files::display(&self.path.to_string_lossy())),
                 if self.dirty() { " *" } else { "" }
             ))
             .style(style.add_modifier(Modifier::BOLD)),

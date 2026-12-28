@@ -4,6 +4,7 @@ mod document;
 mod file_tools;
 mod files;
 mod selection;
+mod ssh;
 
 use config::{Config, Palette, Pane};
 use files::Entry;
@@ -25,6 +26,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::Command,
+    sync::mpsc::{self, Sender},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,6 +37,8 @@ enum Prompt {
     File,
     Rename,
     Trash,
+    Connect,
+    RemoteDelete,
 }
 impl Prompt {
     fn label(self) -> &'static str {
@@ -45,6 +49,8 @@ impl Prompt {
             Self::File => "New empty file",
             Self::Rename => "Rename",
             Self::Trash => "Move to trash? Type yes",
+            Self::Connect => "SSH host [remote directory]",
+            Self::RemoteDelete => "Delete on the SSH server permanently? Type yes",
         }
     }
 }
@@ -66,9 +72,15 @@ struct Finder {
     marks: Vec<PathBuf>,
     tools: Option<(usize, Vec<selection::Choice>, usize)>,
     work: Option<std::thread::JoinHandle<io::Result<PathBuf>>>,
+    remote: Option<ssh::Location>,
+    connect: Sender<ssh::Target>,
 }
 impl Finder {
-    fn new(path: PathBuf) -> io::Result<Self> {
+    fn new(
+        path: PathBuf,
+        remote: Option<ssh::Location>,
+        connect: Sender<ssh::Target>,
+    ) -> io::Result<Self> {
         let directory = path.canonicalize()?;
         let config = Config::load()?;
         let palette = Palette::load(&config);
@@ -91,6 +103,8 @@ impl Finder {
             marks: Vec::new(),
             tools: None,
             work: None,
+            remote,
+            connect,
         })
     }
     fn navigate(&mut self, path: &Path) -> io::Result<()> {
@@ -108,6 +122,9 @@ impl Finder {
         Ok(())
     }
     fn refresh(&mut self) -> io::Result<()> {
+        if let Some(remote) = self.remote_here() {
+            remote.ensure_mounted()?;
+        }
         self.entries = files::list(&self.directory, self.config.show_hidden)?;
         self.marks
             .retain(|path| self.entries.iter().any(|entry| &entry.path == path));
@@ -127,6 +144,27 @@ impl Finder {
             .copied()
             .ok_or_else(|| io::Error::other("Select a file or folder."))
     }
+    fn remote_here(&self) -> Option<&ssh::Location> {
+        self.remote
+            .as_ref()
+            .filter(|remote| self.directory.starts_with(&remote.root))
+    }
+
+    fn display_path(&self, path: &Path) -> String {
+        self.remote
+            .as_ref()
+            .and_then(|remote| remote.label(path))
+            .unwrap_or_else(|| files::display(&path.to_string_lossy()))
+    }
+
+    fn delete_prompt(&mut self) {
+        self.prompt(if self.remote_here().is_some() {
+            Prompt::RemoteDelete
+        } else {
+            Prompt::Trash
+        });
+    }
+
     fn activate(&mut self) -> io::Result<()> {
         if self.focus == Pane::Places {
             let target = self
@@ -139,10 +177,19 @@ impl Finder {
         }
         let entry = self.selected()?;
         let path = entry.path.clone();
+        let path = if let Some(remote) = self.remote_here() {
+            remote.resolve(&path)?
+        } else {
+            path
+        };
         if entry.folder {
             return self.navigate(&path);
         }
-        self.document = Some(document::Document::open(&path)?);
+        let mut document = document::Document::open(&path)?;
+        if self.remote_here().is_some() {
+            document.location = Some(self.display_path(&path));
+        }
+        self.document = Some(document);
         Ok(())
     }
     fn prompt(&mut self, kind: Prompt) {
@@ -150,13 +197,28 @@ impl Finder {
         input.focused = true;
         self.prompt = Some((kind, input));
     }
-    fn confirm(&mut self, kind: Prompt, value: &str) -> io::Result<()> {
+    fn confirm(&mut self, kind: Prompt, value: &str, state: &mut AppState) -> io::Result<()> {
+        if let Some(remote) = self.remote_here() {
+            remote.ensure_mounted()?;
+        }
         match kind {
             Prompt::Search => {
                 self.filter = value.into();
                 self.selected = 0;
             }
-            Prompt::Go => self.navigate(&self.directory.join(value))?,
+            Prompt::Go => {
+                let input = Path::new(value);
+                let path = if let Some(remote) = self.remote_here() {
+                    let path = input.strip_prefix("/").map_or_else(
+                        |_| self.directory.join(input),
+                        |relative| remote.root.join(relative),
+                    );
+                    remote.resolve(&path)?
+                } else {
+                    self.directory.join(input)
+                };
+                self.navigate(&path)?;
+            }
             Prompt::Folder => fs::create_dir(files::child(&self.directory, value)?)?,
             Prompt::File => {
                 fs::OpenOptions::new()
@@ -178,6 +240,22 @@ impl Finder {
                 result?;
             }
             Prompt::Trash => return Err(io::Error::other("Trash canceled.")),
+            Prompt::RemoteDelete if value == "yes" => {
+                for path in self.selected_group()? {
+                    if let Err(error) = files::remove_entry(&path) {
+                        let _ = self.refresh();
+                        return Err(error);
+                    }
+                }
+            }
+            Prompt::RemoteDelete => return Err(io::Error::other("Deletion canceled.")),
+            Prompt::Connect => {
+                self.connect
+                    .send(ssh::Target::parse(value)?)
+                    .map_err(io::Error::other)?;
+                state.running = false;
+                return Ok(());
+            }
         }
         self.refresh()
     }
@@ -204,7 +282,12 @@ impl Finder {
 
     fn open_tools(&mut self) -> io::Result<()> {
         let paths = self.selected_group()?;
-        let actions = selection::choices(&paths);
+        if let Some(remote) = self.remote_here() {
+            for path in &paths {
+                remote.resolve(path)?;
+            }
+        }
+        let actions = selection::choices(&paths, self.remote_here().is_some());
         if actions.is_empty() {
             return Err(io::Error::other("No file tools apply to this selection."));
         }
@@ -249,7 +332,7 @@ impl Finder {
                         ));
                         state.set_message("Use p to paste in the destination.");
                     }
-                    selection::Action::Trash => self.prompt(Prompt::Trash),
+                    selection::Action::Trash => self.delete_prompt(),
                     selection::Action::Configure(tool) => {
                         self.converter = Some(if tool == "convert" {
                             conversion::Dialog::new(&paths[0])?
@@ -282,6 +365,15 @@ impl Finder {
     fn key(&mut self, key: &Key, state: &mut AppState) -> io::Result<()> {
         match key {
             Key::Char('q') => state.running = false,
+            Key::Char('S') if self.remote.is_some() => state.running = false,
+            Key::Char('s') => {
+                if let Some(remote) = &self.remote {
+                    let root = remote.resolve(&remote.root)?;
+                    self.navigate(&root)?;
+                } else {
+                    self.prompt(Prompt::Connect);
+                }
+            }
             Key::Esc => {
                 self.marks.clear();
                 self.filter.clear();
@@ -297,6 +389,12 @@ impl Finder {
             Key::PageDown => self.step(10),
             Key::Enter => self.activate()?,
             Key::Backspace => {
+                if self
+                    .remote_here()
+                    .is_some_and(|remote| self.directory == remote.root)
+                {
+                    return Ok(());
+                }
                 if let Some(parent) = self.directory.parent().map(Path::to_owned) {
                     self.navigate(&parent)?;
                 }
@@ -322,6 +420,9 @@ impl Finder {
             Key::Char(' ') if self.focus == Pane::Files => self.toggle_mark()?,
             Key::Char('c') if !self.marks.is_empty() => self.open_tools()?,
             Key::Char('c') => {
+                if let Some(remote) = self.remote_here() {
+                    remote.resolve(&self.selected()?.path)?;
+                }
                 self.converter = Some(conversion::Dialog::new(&self.selected()?.path)?);
             }
             Key::Char('/') => self.prompt(Prompt::Search),
@@ -334,13 +435,25 @@ impl Finder {
             }
             Key::Delete => {
                 self.selected()?;
-                self.prompt(Prompt::Trash);
+                self.delete_prompt();
             }
             Key::Char('y' | 'x') => {
                 self.clipboard = Some((self.selected_group()?.into(), *key == Key::Char('x')));
                 state.set_message("Use p to paste in the destination.");
             }
             Key::Char('p') => {
+                if let Some(remote) = self.remote_here() {
+                    remote.ensure_mounted()?;
+                }
+                let remote = self.remote.as_ref();
+                let into_ssh = self.remote_here().is_some();
+                let transfer = |source: &Path, target: &Path, cut| {
+                    if remote.is_some_and(|remote| source.starts_with(&remote.root) != into_ssh) {
+                        files::transfer_ssh(source, target, cut)
+                    } else {
+                        files::transfer(source, target, cut)
+                    }
+                };
                 let (sources, cut) = self
                     .clipboard
                     .as_mut()
@@ -348,6 +461,13 @@ impl Finder {
                 let targets = sources
                     .iter()
                     .map(|source| {
+                        if let Some(remote) = self
+                            .remote
+                            .as_ref()
+                            .filter(|remote| source.starts_with(&remote.root))
+                        {
+                            remote.ensure_mounted()?;
+                        }
                         let name = source
                             .file_name()
                             .ok_or_else(|| io::Error::other("Missing source filename."))?;
@@ -368,7 +488,7 @@ impl Finder {
                 let result = if *cut {
                     targets.iter().try_for_each(|target| {
                         let source = sources.front().expect("one source per target");
-                        files::transfer(source, target, true)?;
+                        transfer(source, target, true)?;
                         sources.pop_front();
                         Ok::<(), io::Error>(())
                     })
@@ -376,7 +496,7 @@ impl Finder {
                     sources
                         .iter()
                         .zip(&targets)
-                        .try_for_each(|(source, target)| files::transfer(source, target, false))
+                        .try_for_each(|(source, target)| transfer(source, target, false))
                 };
                 if *cut && sources.is_empty() {
                     self.clipboard = None;
@@ -389,6 +509,7 @@ impl Finder {
                 self.config.show_hidden = !self.config.show_hidden;
                 self.refresh()?;
             }
+            Key::F(5) => self.refresh()?,
             Key::Char('R') => {
                 let config = Config::load()?;
                 self.palette = Palette::load(&config);
@@ -484,7 +605,7 @@ impl Component for Finder {
         frame.render_widget(
             Paragraph::new(format!(
                 " XEHfinder   /   {}",
-                files::display(&self.directory.to_string_lossy())
+                self.display_path(&self.directory)
             ))
             .style(style.fg(p.accent).add_modifier(Modifier::BOLD)),
             rows[0],
@@ -565,14 +686,15 @@ impl Component for Finder {
                             let size = if entry.folder {
                                 "Folder".into()
                             } else {
-                                fs::metadata(&entry.path)
-                                    .map(|meta| format!("{} bytes", meta.len()))
-                                    .unwrap_or_else(|_| "Unavailable".into())
+                                entry
+                                    .size
+                                    .map(|size| format!("{size} bytes"))
+                                    .unwrap_or_else(|| "Unavailable".into())
                             };
                             format!(
                                 "{}\n\n{size}\n\n{}",
                                 entry.name,
-                                files::display(&entry.path.to_string_lossy())
+                                self.display_path(&entry.path)
                             )
                         })
                         .unwrap_or_default();
@@ -589,7 +711,11 @@ impl Component for Finder {
             input.render(frame, rows[2], state);
         } else {
             frame.render_widget(Paragraph::new(if state.message.is_empty() {
-                "Enter Open · Space Mark · t Tools · c Convert · F11 Focus files · Tab Places · / Filter · g Go · n/N New · r Rename · y/x/p Copy/Cut/Paste · Del Trash · q Quit"
+                if self.remote.is_some() {
+                    "Enter Open · t Tools · / Filter · g Go · n/N New · r Rename · y/x/p Copy/Cut/Paste · Del Delete on server · s SSH root · S Disconnect · F5 Refresh"
+                } else {
+                    "Enter Open · Space Mark · t Tools · Tab Places · / Filter · g Go · n/N New · r Rename · y/x/p Copy/Cut/Paste · Del Trash · s Connect SSH · F5 Refresh · q Quit"
+                }
             } else { &state.message }).wrap(Wrap { trim: true }).style(style), rows[2]);
         }
         if let Some((count, actions, cursor)) = &self.tools {
@@ -604,7 +730,16 @@ impl Component for Finder {
             self.draw_list(
                 frame,
                 inner,
-                actions.iter().map(|action| (action.label(*count), style)),
+                actions.iter().map(|action| {
+                    let label = if self.remote_here().is_some()
+                        && action.action == selection::Action::Trash
+                    {
+                        "Delete permanently on SSH server".into()
+                    } else {
+                        action.label(*count)
+                    };
+                    (label, style)
+                }),
                 *cursor,
                 true,
             );
@@ -704,7 +839,7 @@ impl Component for Finder {
                 Event::Key(key) if key.code == Key::Enter => {
                     let (kind, value) = (*kind, input.value.clone());
                     self.prompt = None;
-                    self.confirm(kind, &value)
+                    self.confirm(kind, &value, state)
                 }
                 _ => return input.handle_event(event, state),
             }
@@ -763,8 +898,48 @@ impl Component for Finder {
         EventOutcome::Consumed
     }
 }
+fn browse(directory: PathBuf, remote: Option<ssh::Location>) -> io::Result<()> {
+    let mut app = App::new()?;
+    let (connect, request) = mpsc::channel();
+    app.add_component(Box::new(Finder::new(directory, remote, connect)?));
+    loop {
+        app.run()?;
+        let Ok(target) = request.try_recv() else {
+            return Ok(());
+        };
+        let message = match browse_ssh(target) {
+            Ok(()) => "SSH session disconnected.".into(),
+            Err(error) => files::display(&error.to_string()),
+        };
+        app.renderer = quickshelf::renderer::Renderer::new()?;
+        app.state.set_message(message);
+    }
+}
+
+fn browse_ssh(target: ssh::Target) -> io::Result<()> {
+    let mount = ssh::Mount::connect(target)?;
+    browse(mount.location.root.clone(), Some(mount.location.clone()))
+}
+
 fn main() -> io::Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|flag| flag == "--ssh") {
+        return match args.as_slice() {
+            [_, host] => browse_ssh(ssh::Target::new(host.to_str().unwrap_or_default(), "/")?),
+            [_, host, directory] => {
+                let directory = directory
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("Use a UTF-8 remote directory."))?;
+                browse_ssh(ssh::Target::new(
+                    host.to_str().unwrap_or_default(),
+                    directory,
+                )?)
+            }
+            _ => Err(io::Error::other(
+                "Usage: xehfinder --ssh [USER@]HOST [REMOTE_DIRECTORY]",
+            )),
+        };
+    }
     if let [flag, action, source, target, extra @ ..] = args.as_slice() {
         if flag == "--file-tool" && extra.len() <= 1 {
             return file_tools::execute(
@@ -810,6 +985,7 @@ fn main() -> io::Result<()> {
     }
     if matches!(args.as_slice(), [flag] if flag == "--help") {
         println!("Usage: xehfinder [DIRECTORY | --desktop | --print-config | --version]");
+        println!("       xehfinder --ssh [USER@]HOST [REMOTE_DIRECTORY]");
         println!("       xehfinder --convert INPUT OUTPUT [SIZE [MODE [QUALITY [PAGE]]]]");
         println!("       xehfinder --file-tool ACTION INPUT OUTPUT [PAGES_OR_PDF_PATHS]");
         return Ok(());
@@ -884,7 +1060,5 @@ fn main() -> io::Result<()> {
         .first()
         .map(PathBuf::from)
         .map_or_else(std::env::current_dir, Ok)?;
-    let mut app = App::new()?;
-    app.add_component(Box::new(Finder::new(directory)?));
-    app.run()
+    browse(directory, None)
 }
